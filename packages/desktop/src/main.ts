@@ -1,6 +1,6 @@
 // CC Hub デスクトップシェル(Electron)
 // デーモンを必要に応じて起動し、Web UI を表示する。終了してもデーモンは止めない。
-// インストール版(app.isPackaged): デーモン一式は resources/hub(同梱の cc-hub-node.exe で動かす)。
+// インストール版(app.isPackaged): デーモン一式は resources/hub(同梱の cc-hub-node[.exe] で動かす)。
 //   ログイン時にトレイで起動し、デーモンが落ちていれば起こし直す(開発版の watchdog / スタートアップ登録の代わり)。
 //   初回(とバージョンが変わったとき)は Claude Code に hooks・MCP・スキルを登録する(setup.ts)
 import {
@@ -21,7 +21,8 @@ const repoRoot = path.resolve(__dirname, '..', '..', '..'); // dist → desktop 
 const hubRoot = app.isPackaged ? path.join(process.resourcesPath, 'hub') : repoRoot;
 const daemonEntry = path.join(hubRoot, 'packages', 'daemon', 'dist', 'main.js');
 /** デーモンを動かす node(インストール版は同梱、開発版は PATH の node) */
-const nodeExe = app.isPackaged ? path.join(hubRoot, 'cc-hub-node.exe') : 'node';
+const IS_MAC = process.platform === 'darwin';
+const nodeExe = app.isPackaged ? path.join(hubRoot, IS_MAC ? 'cc-hub-node' : 'cc-hub-node.exe') : 'node';
 /** 検証用(CC_HUB_DATA_DIR を指定)の起動では、ログイン時の起動を登録しない */
 const isolated = !!process.env.CC_HUB_DATA_DIR;
 /** ログイン時の起動(--hidden)ではウィンドウを出さずにトレイに置く */
@@ -127,24 +128,83 @@ async function load(): Promise<void> {
   if (app.isPackaged) void firstRunSetup();
 }
 
+/** GET / POST を JSON で(失敗は null) */
+function apiJson<T>(method: 'GET' | 'POST', p: string, body?: unknown): Promise<T | null> {
+  return new Promise((resolve) => {
+    const data = body === undefined ? undefined : JSON.stringify(body);
+    const req = http.request(
+      {
+        host: '127.0.0.1', port, path: p, method, timeout: 3000,
+        headers: { Authorization: `Bearer ${token}`, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}) },
+      },
+      (res) => {
+        let s = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => (s += c));
+        res.on('end', () => { try { resolve(JSON.parse(s) as T); } catch { resolve(null); } });
+      },
+    );
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.end(data);
+  });
+}
+
+/**
+ * アプリを更新したのに古いデーモンが動き続けている(更新の前に止まらなかった)ときは、作業が終わってから再起動してもらう。
+ * brew upgrade を CC Hub のセッションの中から実行すると、pkill は親にあたるデーモンを止めないため起きる
+ */
+let restartRequestedFor: string | null = null;
+async function restartIfOutdated(): Promise<void> {
+  const st = await apiJson<{ state?: { daemon?: { version?: string } }; daemon?: { version?: string } }>('GET', '/api/state');
+  const running = st?.state?.daemon?.version ?? st?.daemon?.version;
+  if (!running || running === app.getVersion() || restartRequestedFor === running) return;
+  restartRequestedFor = running;
+  fs.appendFileSync(logPath, `[desktop] デーモン ${running} がアプリ ${app.getVersion()} と違うので、作業が終わったら再起動します\n`);
+  await apiJson('POST', '/api/restart', { when: 'idle', build: false });
+}
+
 // ---- インストール版 ----
 const setupPaths = (): SetupPaths => ({ hubRoot, node: nodeExe, dataDir, version: app.getVersion() });
 let settingUp = false;
 
 /** 初回(とバージョンが変わったとき)に Claude Code へつなぐ。前提が足りなければ案内する */
+/**
+ * macOS: /Applications(か ~/Applications)の外で動いているアプリ(ビルド用フォルダ・dmg の中など)では連携を設定しない。
+ * Claude Code に登録する mod の取得元がこのアプリの場所になるので、あとで消える場所から登録すると mod が読み込めなくなる(cache-miss)
+ */
+function installedLocation(): boolean {
+  if (!IS_MAC) return true;
+  return /^(\/Applications|\/Users\/[^/]+\/Applications)\//.test(process.execPath);
+}
+
+/**
+ * ダイアログはウィンドウに付けて出す。macOS では親の無いダイアログが閉じられるまでアプリ全体の処理を止める
+ * (デーモンの見張り・版の確認・終了ができなくなる)。ウィンドウに付けるとシートになり、止めない
+ */
+function messageBox(o: Electron.MessageBoxOptions): Promise<Electron.MessageBoxReturnValue> {
+  return win && !win.isDestroyed() ? dialog.showMessageBox(win, o) : dialog.showMessageBox(o);
+}
+
 async function firstRunSetup(): Promise<void> {
   if (settingUp || setupDone(setupPaths())) return;
+  if (!installedLocation()) {
+    fs.appendFileSync(logPath, `[desktop] /Applications の外で動いているので、Claude Code との連携は設定しません: ${process.execPath}\n`);
+    return;
+  }
   settingUp = true;
+  // 前のバージョンで設定済みなら更新(知らせは出さない)。初めてのときだけ「連携しました」を出す
+  const upgrading = fs.existsSync(path.join(dataDir, 'setup.json'));
   try {
     const r = runSetup(setupPaths());
     if (r.missing.length) await showMissing(r.missing);
     else if (r.errors.length) {
-      await dialog.showMessageBox({
+      await messageBox({
         type: 'warning', title: 'CC Hub', message: 'Claude Code との連携の設定で失敗したものがあります',
         detail: `${r.errors.join('\n')}\n\n詳しくは ${path.join(dataDir, 'setup.log')} を見てください。次に起動したときにもう一度試します。`,
       });
-    } else {
-      await dialog.showMessageBox({
+    } else if (!upgrading) {
+      await messageBox({
         type: 'info', title: 'CC Hub', message: 'Claude Code と連携しました',
         detail: 'CC Hub から起動したセッションに加えて、ターミナルや VS Code で使っている Claude Code もここに表示されます(起動し直したものから)。',
       });
@@ -155,7 +215,7 @@ async function firstRunSetup(): Promise<void> {
 }
 
 async function showMissing(missing: SetupResult['missing']): Promise<void> {
-  const r = await dialog.showMessageBox({
+  const r = await messageBox({
     type: 'warning', title: 'CC Hub', message: `${missing.map((m) => m.name).join(' と ')} が見つかりません`,
     detail: `${missing.map((m) => `■ ${m.name}\n${m.how}`).join('\n\n')}\n\nインストールしたら、トレイの「再読み込み」か CC Hub の起動し直しで設定を続けます。`,
     buttons: [...missing.map((m) => `${m.name} の入手方法を開く`), '閉じる'],
@@ -168,7 +228,9 @@ async function showMissing(missing: SetupResult['missing']): Promise<void> {
 /** デーモンが落ちていたら起こし直す(開発版は watchdog.ps1 がやるので、インストール版だけ) */
 function watchDaemon(): void {
   let restarting = false;
+  setTimeout(() => void restartIfOutdated(), 5000);
   setInterval(async () => {
+    void restartIfOutdated();
     if (quitting || restarting || (await healthy())) return;
     loadConfig();
     if (await healthy()) return;
@@ -206,7 +268,19 @@ function createWindow(): void {
   const b = readJson<{ x?: number; y?: number; width?: number; height?: number; max?: boolean }>(boundsPath, {});
   win = new BrowserWindow({
     width: b.width ?? 1280, height: b.height ?? 800, x: b.x, y: b.y,
-    show: false, title: 'CC Hub', backgroundColor: '#1e1e1e', autoHideMenuBar: true,
+    show: false, title: 'CC Hub', autoHideMenuBar: true,
+    // macOS: タイトルバーを画面に重ね(信号機だけ残す)、サイドバーとタイトルバーをウィンドウの vibrancy で透かす
+    ...(IS_MAC
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          trafficLightPosition: { x: 16, y: 15 },
+          vibrancy: 'sidebar' as const,
+          visualEffectState: 'followWindow' as const,
+          backgroundColor: '#00000000',
+          minWidth: 980,
+          minHeight: 600,
+        }
+      : { backgroundColor: '#1e1e1e' }),
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -241,6 +315,8 @@ function createWindow(): void {
 
 function createTray(): void {
   const icon = nativeImage.createFromPath(path.join(__dirname, '..', 'assets', 'icon.png')).resize({ width: 16, height: 16 });
+  // macOS のメニューバーはテンプレート画像(黒 + 透明)なので、通常の色アイコンは使わず白黒に自動で合わせる
+  if (IS_MAC) icon.setTemplateImage(true);
   tray = new Tray(icon);
   tray.setToolTip('CC Hub');
   tray.setContextMenu(Menu.buildFromTemplate([
@@ -323,6 +399,8 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', showWindow);
+  // macOS: Dock のアイコンを押したらウィンドウを出す
+  app.on('activate', showWindow);
   // インストール版はインストーラーが作るショートカットの AppUserModelId(= appId)と合わせる(合わないと Windows の通知が出ない)
   app.setAppUserModelId(app.isPackaged ? APP_ID : 'CC Hub');
   app.whenReady().then(() => {
@@ -333,7 +411,7 @@ if (!app.requestSingleInstanceLock()) {
     }
     createWindow();
     createTray();
-    globalShortcut.register('Control+Shift+Space', toggleWindow);
+    globalShortcut.register(IS_MAC ? 'Command+Shift+Space' : 'Control+Shift+Space', toggleWindow);
   });
   app.on('before-quit', () => { quitting = true; });
   app.on('will-quit', () => globalShortcut.unregisterAll());

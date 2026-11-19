@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { IS_WIN, killTree } from '../platform';
 
 export interface RunResult {
   code: number;
@@ -71,6 +72,7 @@ export function run(cmd: string, args: string[], o: RunOptions = {}): Promise<Ru
         env: cleanEnv(o.env),
         windowsHide: true,
         shell: !!o.shell,
+        detached: !IS_WIN, // macOS: 新しいプロセスグループにして、タイムアウト時にグループごと止める
         stdio: [o.input != null ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       });
     } catch (e) {
@@ -87,7 +89,7 @@ export function run(cmd: string, args: string[], o: RunOptions = {}): Promise<Ru
     if (o.timeout) {
       timer = setTimeout(() => {
         err += `\n[timeout ${o.timeout}ms]`;
-        killTree(pid);
+        killTree(pid, { group: true });
         finish(-1);
       }, o.timeout);
     }
@@ -102,16 +104,6 @@ export function run(cmd: string, args: string[], o: RunOptions = {}): Promise<Ru
     child.on('error', (e) => finish(-1, String(e.message)));
     child.on('close', (code) => finish(code ?? -1));
   });
-}
-
-/** Windows: 子プロセスごと終了させる(npm などはシェルの下に孫がいる) */
-function killTree(pid: number | undefined): void {
-  if (!pid) return;
-  try {
-    spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-  } catch {
-    /* 無視 */
-  }
 }
 
 /** エラーメッセージ用に出力を短くまとめる */
@@ -179,4 +171,20 @@ export async function freeDiskGB(p: string): Promise<number | null> {
   } catch {
     return null;
   }
+}
+
+/**
+ * フォルダの中身をそっくり写す(Unity の Library の複製用)。失敗したらエラー文、成功なら null。
+ * - Windows: robocopy /MIR(0〜7 が成功)
+ * - macOS: 写し先が無ければ APFS の複製(cp -c。ほぼ一瞬で容量も増えない)、あれば rsync で差分を合わせる
+ */
+export async function mirrorDir(src: string, dst: string, o: RunOptions = {}): Promise<string | null> {
+  if (IS_WIN) {
+    const r = await run('robocopy', [src, dst, '/MIR', '/NFL', '/NDL', '/NJH', '/NJS', '/R:1', '/W:1'], o);
+    return r.code < 0 || r.code >= 8 ? `robocopy に失敗 (code ${r.code}): ${tail(r)}` : null;
+  }
+  const r = fs.existsSync(dst)
+    ? await run('/usr/bin/rsync', ['-a', '--delete', `${src}/`, `${dst}/`], o)
+    : await run('/bin/cp', ['-Rcp', src, dst], o);
+  return r.code === 0 ? null : `コピーに失敗 (code ${r.code}): ${tail(r)}`;
 }

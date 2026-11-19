@@ -1,6 +1,8 @@
 # CC Hub
 
-複数の Claude Code セッションを 1 つの画面でまとめて扱う Windows 用のアプリです。
+複数の Claude Code セッションを 1 つの画面でまとめて扱うアプリです。Windows と macOS で動きます(macOS 版は [docs/mac.md](docs/mac.md))。
+
+画面の見た目は 設定 →「外観」で選べます。既定は Windows では「Windows 標準」、macOS では「C: ネイティブ macOS」です。
 
 ## インストール(Windows)
 

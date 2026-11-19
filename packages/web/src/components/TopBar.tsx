@@ -2,7 +2,7 @@
 import type { RateWindow } from '@cc-hub/shared';
 import { TOP_VIEW_LABEL, type TopView, isFinished, useHub } from '../store';
 import { needsAttention, usePrGroups } from '../pr';
-import { fmtUntil, useNow } from '../util';
+import { ALT, MOD, SHIFT, fmtUntil, useNow } from '../util';
 import { useApprovalCount } from './Approval';
 import { McpSummary } from './Mcp';
 
@@ -20,18 +20,19 @@ function Meter({ label, w, now }: { label: string; w: RateWindow | null; now: nu
   }
   const pct = Math.max(0, Math.min(100, w.pct));
   const tone = pct >= 90 ? 'hot' : pct >= 70 ? 'warm' : '';
-  const until = w.resetsAt - now;
+  // 回復時刻が分からない(0)ときは残り時間を出さない。過ぎていたら次の値が届くまで「回復済み」
+  const until = w.resetsAt ? w.resetsAt - now : null;
   return (
     <div
       className={`meter ${tone}`}
-      title={`${label} 使用率 ${Math.round(pct)}% / リセット ${new Date(w.resetsAt).toLocaleString('ja-JP')}`}
+      title={`${label} 使用率 ${Math.round(pct)}%${w.resetsAt ? ` / リセット ${new Date(w.resetsAt).toLocaleString('ja-JP')}` : ''}`}
     >
       <span className="meter-label">{label}</span>
       <span className="meter-bar" role="meter" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
         <span style={{ width: `${pct}%` }} />
       </span>
       <span className="meter-num">{Math.round(pct)}%</span>
-      <span className="meter-reset">残{fmtUntil(until)}</span>
+      {until != null && <span className="meter-reset">{until > 0 ? `残${fmtUntil(until)}` : '回復済み'}</span>}
     </div>
   );
 }
@@ -92,7 +93,7 @@ function TopNav() {
             className={`topnav-btn ${on ? 'on' : ''}`}
             aria-current={on ? 'page' : undefined}
             onClick={() => setTop(t)}
-            title={`${TOP_VIEW_LABEL[t]}(Alt+${i + 1})`}
+            title={`${TOP_VIEW_LABEL[t]}(${ALT}${i + 1})`}
           >
             {TOP_VIEW_LABEL[t]}
             {badge(t)}
@@ -100,6 +101,28 @@ function TopNav() {
         );
       })}
     </nav>
+  );
+}
+
+/** フォーカス(1 セッション)/ 全体(タイル)の切り替え(⌘0) */
+function ViewToggle() {
+  const view = useHub((s) => s.deskView);
+  const setDeskView = useHub((s) => s.setDeskView);
+  if (view !== 'session' && view !== 'overview') return null;
+  return (
+    <div className="topnav view-toggle" role="group" aria-label="表示の切り替え">
+      <button className={`topnav-btn ${view === 'session' ? 'on' : ''}`} aria-pressed={view === 'session'} onClick={() => setDeskView('session')}>
+        フォーカス
+      </button>
+      <button
+        className={`topnav-btn ${view === 'overview' ? 'on' : ''}`}
+        aria-pressed={view === 'overview'}
+        onClick={() => setDeskView('overview')}
+        title={`全体(${MOD}0)`}
+      >
+        全体 <kbd>{`${MOD}0`}</kbd>
+      </button>
+    </div>
   );
 }
 
@@ -118,13 +141,14 @@ export function TopBar() {
         CC Hub
       </div>
       <TopNav />
+      <ViewToggle />
       <UsageMeters />
       <div className="spacer" />
       <McpSummary />
       <button
         className={`btn appr-btn ${approvals > 0 ? 'has' : ''}`}
         onClick={() => setDrawer(!drawer)}
-        title="承認キュー(Ctrl+Shift+A)"
+        title={`承認キュー(${MOD}${SHIFT}A)`}
       >
         承認待ち <span className="count">{approvals}</span>
       </button>

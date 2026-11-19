@@ -21,7 +21,7 @@
 | 承認 | commander セッションは **auto mode** で起動。auto mode でも承認が必要な操作は承認キューとスマホに上げる |
 | PR の範囲 | **閲覧 + セッション連携操作**(作成・修正指示・マージ)。行単位レビューは GitHub に任せる |
 | PR の表示対象 | **自分の PR + レビュー依頼 + セッション紐付き PR** |
-| 動作環境 | Windows 11(このデスクトップ)。macOS は対象外 |
+| 動作環境 | Windows 11 と macOS(Apple Silicon)。OS ごとの違いは packages/daemon/src/platform.ts に集める |
 
 ## 1. 目的
 

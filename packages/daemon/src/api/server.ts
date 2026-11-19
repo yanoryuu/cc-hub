@@ -150,7 +150,9 @@ function serveStatic(res: http.ServerResponse, pathname: string): void {
       'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
       'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
     });
-    res.end(data);
+    // 画面の既定の外観をデーモンの OS で決めるため、<html data-host="win32|darwin"> を付ける
+    if (file.endsWith('.html')) res.end(data.toString('utf8').replace(/<html\b/i, `<html data-host="${process.platform}"`));
+    else res.end(data);
   });
 }
 
@@ -591,7 +593,7 @@ async function handle(d: ServerDeps, req: http.IncomingMessage, res: http.Server
 
   if (p === '/api/mcp' && method === 'GET') {
     // cwd 省略時はホーム(ユーザースコープの MCP だけが見える)
-    const cwd = url.searchParams.get('cwd') || process.env.USERPROFILE || require('node:os').homedir();
+    const cwd = url.searchParams.get('cwd') || process.env.USERPROFILE || process.env.HOME || require('node:os').homedir();
     if (!isDir(cwd)) throw new HttpError(400, `ディレクトリが存在しません: ${cwd}`);
     const refresh = /^(1|true)$/i.test(url.searchParams.get('refresh') || '');
     const r = await listMcp(d.claudePath, path.resolve(cwd), refresh);
