@@ -15,6 +15,7 @@ import { defaultKeepDirs, detectKind } from './kind';
 import { WorktreePool, baseOf, DISK_WARN_PREFIX } from './pool';
 import { sessionsInside } from './worktree-ops';
 import { generateSlug, sanitizeSlug } from './slug';
+import { checkStartAttachments, instructionWithAttachments } from '../session/attach';
 import { spawn } from 'node:child_process';
 import { launchUnity } from '../unity/launcher';
 
@@ -455,7 +456,12 @@ export class RepoManager {
       if (nameFromSlug) this.sessions.setPendingName(sid, slug);
       const wt = await this.pool.acquire(repo.id, sid, slug, (t) => this.sessions.progress(sid, t));
       this.sessions.bindWorktree(sid, wt.id, wt.path, wt.branch);
-      this.sessions.launchPending(sid, { cwd: wt.path, worktreeId: wt.id, branch: wt.branch, instruction: req.instruction });
+      // 添付は worktree ができてから、その中に保存して指示に付ける
+      const atts = checkStartAttachments(req.attachments);
+      if (atts.length) this.sessions.progress(sid, `添付ファイル ${atts.length} 個を保存しています…`);
+      const instruction = await instructionWithAttachments(wt.path, req.instruction, atts);
+      req.attachments = undefined; // 大きなデータを持ち続けない
+      this.sessions.launchPending(sid, { cwd: wt.path, worktreeId: wt.id, branch: wt.branch, instruction });
       console.log(`[repo] セッション開始: ${repo.id} ${wt.name} ${wt.branch}`);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);

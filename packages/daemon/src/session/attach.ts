@@ -165,3 +165,31 @@ export async function saveAttachment(cwd: string, body: AttachRequest): Promise<
   }
   return rel;
 }
+
+/** 新規セッションで一度に添付できる数 */
+export const START_ATTACH_MAX = 5;
+
+/** 新規セッションの添付を、保存する前に確かめる(種類・大きさ・数)。だめなら 4xx を投げる */
+export function checkStartAttachments(list: unknown): AttachRequest[] {
+  if (list == null) return [];
+  if (!Array.isArray(list)) throw new HttpError(400, 'attachments は配列で指定してください');
+  if (list.length > START_ATTACH_MAX) throw new HttpError(400, `添付は ${START_ATTACH_MAX} 個までです`);
+  for (const a of list as AttachRequest[]) {
+    const mime = resolveMime(String(a?.name ?? ''), String(a?.mime ?? ''));
+    if (!isAllowedMime(mime))
+      throw new HttpError(415, `この種類のファイルは添付できません: ${String(a?.name ?? '') || mime || '(不明)'}(画像・テキスト(.md など)・PDF・zip のみ)`);
+    const b64 = String(a?.dataBase64 ?? '').replace(/^data:[^,]*,/, '');
+    if (!b64) throw new HttpError(400, `ファイルが空です: ${String(a?.name ?? '')}`);
+    if (b64.length > Math.ceil((ATTACH_MAX_BYTES * 4) / 3) + 8) throw new HttpError(413, `10 MB を超えるファイルは添付できません: ${String(a?.name ?? '')}`);
+  }
+  return list as AttachRequest[];
+}
+
+/** 添付を cwd に保存し、指示の後ろに "@.cc-hub/attachments/<名前>" を付けて返す(添付が無ければそのまま) */
+export async function instructionWithAttachments(cwd: string, instruction: string | undefined, list: AttachRequest[]): Promise<string | undefined> {
+  if (!list.length) return instruction;
+  const refs: string[] = [];
+  for (const a of list) refs.push(`@${await saveAttachment(cwd, a)}`);
+  const text = String(instruction ?? '').trim();
+  return text ? `${text} ${refs.join(' ')}` : refs.join(' ');
+}

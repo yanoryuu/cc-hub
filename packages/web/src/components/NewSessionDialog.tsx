@@ -11,6 +11,7 @@ import { normPath } from '../project';
 import { FolderInput } from './FolderPicker';
 import { KIND_LABEL, poolCounts, useRepoList, useWorktreesByRepo } from '../repo';
 import { Spinner } from './RepoCommon';
+import { fileToBase64 } from '../composer';
 
 type Tab = 'repo' | 'folder' | 'history';
 
@@ -286,6 +287,99 @@ interface TabProps {
   setKeep: (v: boolean) => void;
 }
 
+// ---------------------------------------------------------------- 最初の指示に付けるファイル
+
+const START_ATTACH_MAX = 5;
+const START_ATTACH_BYTES = 10 * 1024 * 1024;
+
+/** 貼り付けた画像などは名前が "image.png" だけなので、時刻を付けて区別する */
+function fileName(f: File): string {
+  return f.name || `file.${(f.type.split('/')[1] || 'bin').replace(/[^a-z0-9]/gi, '')}`;
+}
+
+/** 選んだファイルを足す(数と大きさを確かめる)。だめならエラー文を返す */
+function addFiles(cur: File[], add: File[]): { files: File[]; err: string | null } {
+  let err: string | null = null;
+  const out = [...cur];
+  for (const f of add) {
+    if (f.size > START_ATTACH_BYTES) {
+      err = `${fileName(f)} は 10MB を超えているので添付できません`;
+      continue;
+    }
+    if (out.length >= START_ATTACH_MAX) {
+      err = `添付は ${START_ATTACH_MAX} 個までです`;
+      break;
+    }
+    out.push(f);
+  }
+  return { files: out, err };
+}
+
+/** 起動リクエストに添付を入れる */
+async function withFiles(req: StartSessionRequest, files: File[]): Promise<StartSessionRequest> {
+  if (!files.length) return req;
+  const attachments = await Promise.all(
+    files.map(async (f) => ({ name: fileName(f), mime: f.type || 'application/octet-stream', dataBase64: await fileToBase64(f) })),
+  );
+  return { ...req, attachments };
+}
+
+/** 添付の欄(ボタン・一覧)。指示欄への貼り付け・ドロップは onPasteFiles で受ける */
+function StartAttach({ files, setFiles, setErr }: { files: File[]; setFiles: (f: File[]) => void; setErr: (e: string | null) => void }) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  return (
+    <div className="field ns-attach">
+      <span>添付(任意)</span>
+      <div className="ns-attach-row">
+        <button type="button" className="btn sm" onClick={() => inputRef.current?.click()} disabled={files.length >= START_ATTACH_MAX}>
+          📎 ファイルを選ぶ
+        </button>
+        <input
+          ref={inputRef}
+          type="file"
+          multiple
+          hidden
+          accept="image/*,text/*,.md,.markdown,.txt,.log,.csv,.tsv,.json,.yaml,.yml,.toml,.xml,.html,.pdf,.zip"
+          onChange={(e) => {
+            const r = addFiles(files, Array.from(e.target.files ?? []));
+            setFiles(r.files);
+            setErr(r.err);
+            e.target.value = '';
+          }}
+        />
+        {files.map((f, i) => (
+          <span key={`${f.name}-${i}`} className="chip static ns-attach-chip" title={`${fileName(f)}(${Math.ceil(f.size / 1024)} KB)`}>
+            {fileName(f)}
+            <button type="button" className="icon-btn" aria-label={`${fileName(f)} を外す`} onClick={() => setFiles(files.filter((_, j) => j !== i))}>
+              ×
+            </button>
+          </span>
+        ))}
+      </div>
+      <span className="hint">画像・テキスト(.md など)・PDF・zip。{START_ATTACH_MAX} 個・各 10MB まで。指示欄への貼り付けやドロップでも足せます(下書きには残りません)</span>
+    </div>
+  );
+}
+
+/** 指示欄に貼り付け・ドロップされたファイルを添付にする */
+function fileHandlers(files: File[], setFiles: (f: File[]) => void, setErr: (e: string | null) => void) {
+  const take = (list: FileList | null | undefined, e: React.SyntheticEvent) => {
+    const add = Array.from(list ?? []);
+    if (!add.length) return;
+    e.preventDefault();
+    const r = addFiles(files, add);
+    setFiles(r.files);
+    setErr(r.err);
+  };
+  return {
+    onPaste: (e: React.ClipboardEvent) => take(e.clipboardData?.files, e),
+    onDragOver: (e: React.DragEvent) => {
+      if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+    },
+    onDrop: (e: React.DragEvent) => take(e.dataTransfer?.files, e),
+  };
+}
+
 /** 「自動で止めない」(設定の「使っていないセッションを自動で止める」の対象から外す) */
 function KeepCheck({ keep, setKeep }: { keep: boolean; setKeep: (v: boolean) => void }) {
   return (
@@ -398,6 +492,7 @@ function RepoTab({ preset, busy, err, setErr, start, onClose, draft, fieldsRef, 
   const [name, setName] = useState(draft?.name ?? '');
   const [slug, setSlug] = useState(draft?.branchSlug ?? '');
   const [slugEdited, setSlugEdited] = useState(!!draft?.branchSlug);
+  const [files, setFiles] = useState<File[]>([]);
   // 下書き用に今の内容を渡す(ブランチ名は自分で編集したときだけ残す)
   fieldsRef.current = () => ({ kind: 'repo', repoId: repoId || null, cwd: null, instruction, name, branchSlug: slugEdited ? slug.trim() : '', mode, model });
   const [slugLoading, setSlugLoading] = useState(false);
@@ -485,7 +580,9 @@ function RepoTab({ preset, busy, err, setErr, start, onClose, draft, fieldsRef, 
     if (name.trim()) req.name = name.trim();
     // ユーザーが編集した値か、取得済みの候補があるときだけ送る(取得待ちならデーモンに生成を任せる)
     if (slugClean && (slugEdited || !slugPending)) req.branchSlug = slugClean;
-    void start(req);
+    void withFiles(req, files)
+      .then(start)
+      .catch((er: unknown) => setErr(errText(er, 'ファイルを読み込めませんでした')));
   };
 
   return (
@@ -562,9 +659,11 @@ function RepoTab({ preset, busy, err, setErr, start, onClose, draft, fieldsRef, 
           rows={4}
           value={instruction}
           onChange={(e) => setInstruction(e.target.value)}
+          {...fileHandlers(files, setFiles, setErr)}
           placeholder={instructionHint(mode, '最初のプロンプト')}
         />
       </label>
+      <StartAttach files={files} setFiles={setFiles} setErr={setErr} />
       <div className="field">
         <span>ブランチ</span>
         <div className="branch-input">
@@ -626,6 +725,7 @@ function FolderTab({ preset, busy, err, setErr, start, onClose, draft, fieldsRef
   const [model, setModel] = useState(() => draftModel(draft));
   const [name, setName] = useState(draft?.name ?? '');
   const [instruction, setInstruction] = useState(draft?.instruction ?? '');
+  const [files, setFiles] = useState<File[]>([]);
   fieldsRef.current = () => ({ kind: 'folder', repoId: null, cwd: cwd.trim() || null, instruction, name, branchSlug: '', mode, model });
 
   // 候補: ホームのフォルダ(セッションのあるフォルダ + 最近のプロジェクト)。先頭を自動選択はしない
@@ -654,7 +754,9 @@ function FolderTab({ preset, busy, err, setErr, start, onClose, draft, fieldsRef
     const req: StartSessionRequest = { cwd: c, mode, model };
     if (name.trim()) req.name = name.trim();
     if (instruction.trim()) req.instruction = instruction.trim();
-    void start(req);
+    void withFiles(req, files)
+      .then(start)
+      .catch((er: unknown) => setErr(errText(er, 'ファイルを読み込めませんでした')));
   };
 
   return (
@@ -711,9 +813,11 @@ function FolderTab({ preset, busy, err, setErr, start, onClose, draft, fieldsRef
           rows={3}
           value={instruction}
           onChange={(e) => setInstruction(e.target.value)}
+          {...fileHandlers(files, setFiles, setErr)}
           placeholder={instructionHint(mode, '最初のプロンプト(任意)')}
         />
       </label>
+      <StartAttach files={files} setFiles={setFiles} setErr={setErr} />
       <ModeSeg mode={mode} setMode={setMode} setModel={setModel} />
       <ModelSeg model={model} setModel={setModel} />
       <KeepCheck keep={keep} setKeep={setKeep} />

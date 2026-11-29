@@ -693,6 +693,8 @@ export interface StartSessionRequest {
   resume?: string;
   /** claude --model に渡すモデル(SESSION_MODELS の id)。省略時は DEFAULT_SESSION_MODEL(再開時は前回のもの) */
   model?: string;
+  /** 最初の指示に付けるファイル(作業フォルダの .cc-hub/attachments/ に保存し、指示の後ろに @パス で付ける。5 個・各 10MB まで) */
+  attachments?: { name: string; mime: string; dataBase64: string }[];
 }
 
 /** 「プロジェクトを追加」で登録したフォルダ(Git が無くてもよい。GET /api/folders) */

@@ -27,17 +27,20 @@ export function topOf(v: DeskView): TopView | null {
 /** デスクトップ右パネルのタブ */
 export type RightTab = 'details' | 'media' | 'skills' | 'mcp';
 /** セッション一覧の並び順 */
-export type SortMode = 'attention' | 'recent' | 'created' | 'name';
+export type SortMode = 'attention' | 'recent' | 'created' | 'name' | 'manual';
 export interface SortOptions {
   sort: SortMode;
   /** true = リポジトリ(なければ cwd)ごとにまとめる */
   group: boolean;
+  /** 手動の並び(セッション ID の順。sort が 'manual' のときに使う。一覧に無い新しいセッションは後ろ) */
+  order?: string[];
 }
 export const SORT_LABEL: Record<SortMode, string> = {
   attention: '要対応順',
   recent: '最近の動き順',
   created: '作成順',
   name: '名前順',
+  manual: '手動(ドラッグ)',
 };
 /** リポジトリ画面の表示(一覧 / 登録フォーム / リポジトリ詳細) */
 export type RepoRoute = { page: 'list' } | { page: 'register' } | { page: 'repo'; id: string };
@@ -477,6 +480,7 @@ function readSortOpts(): SortOptions {
     return {
       sort: o.sort && o.sort in SORT_LABEL ? o.sort : def.sort,
       group: typeof o.group === 'boolean' ? o.group : def.group,
+      ...(Array.isArray(o.order) ? { order: o.order.filter((x): x is string => typeof x === 'string') } : {}),
     };
   } catch {
     return def;
@@ -523,8 +527,13 @@ const ATTENTION_RANK: Record<SessionStatus, number> = {
 };
 
 /** セッションの比較関数(並び順ごと) */
-export function sessionComparator(sort: SortMode): (a: SessionInfo, b: SessionInfo) => number {
+export function sessionComparator(sort: SortMode, order: readonly string[] = []): (a: SessionInfo, b: SessionInfo) => number {
   switch (sort) {
+    case 'manual': {
+      const pos = new Map(order.map((id, i) => [id, i]));
+      const at = (x: SessionInfo) => pos.get(x.id) ?? Number.MAX_SAFE_INTEGER;
+      return (a, b) => at(a) - at(b) || a.createdAt - b.createdAt;
+    }
     case 'attention':
       return (a, b) => ATTENTION_RANK[a.status] - ATTENTION_RANK[b.status] || b.lastEventAt - a.lastEventAt;
     case 'recent':
@@ -548,7 +557,7 @@ export function groupSessions(
   repos: Record<string, RepoInfo>,
   opts: SortOptions = { sort: 'created', group: true },
 ): SessionGroup[] {
-  const cmp = sessionComparator(opts.sort);
+  const cmp = sessionComparator(opts.sort, opts.order);
   if (!opts.group) {
     return [{ key: 'all', repoId: null, cwd: null, label: '', sub: '', sessions: [...list].sort(cmp) }];
   }
@@ -573,7 +582,7 @@ export function groupSessions(
     if (!!a.repoId !== !!b.repoId) return a.repoId ? -1 : 1;
     return (a.repoId ?? a.cwd ?? '').localeCompare(b.repoId ?? b.cwd ?? '');
   };
-  if (opts.sort === 'attention' || opts.sort === 'recent') {
+  if (opts.sort === 'attention' || opts.sort === 'recent' || opts.sort === 'manual') {
     // グループ内は並べ済みなので先頭が代表
     groups.sort((a, b) => cmp(a.sessions[0], b.sessions[0]) || byName(a, b));
   } else {
@@ -585,9 +594,11 @@ export function groupSessions(
 /**
  * 終了済みで、もう操作の必要がないセッション(停止 / エラー かつ 解放待ちの worktree を持たない)。
  * 一覧では「終了したセッション」に畳んで表示する。
+ * 使われていないので CC Hub が止めたセッション(idleStopped = 一時停止)は「再開」で続けるものなので、終了扱いにしない。
  */
 export function isFinished(s: SessionInfo, worktrees: Record<string, WorktreeInfo>): boolean {
   if (s.status !== 'stopped' && s.status !== 'error') return false;
+  if (s.status === 'stopped' && s.idleStopped) return false;
   const w = s.worktreeId ? worktrees[s.worktreeId] : undefined;
   return !(w && w.state === 'assigned' && w.sessionId === s.id);
 }

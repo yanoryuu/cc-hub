@@ -26,7 +26,7 @@ import { listDirs } from '../fsdirs';
 import { handleGame } from '../game/capture';
 import { listSkills } from '../skills';
 import { listMcp } from '../mcp';
-import { ATTACH_MAX_BYTES, saveAttachment } from '../session/attach';
+import { ATTACH_MAX_BYTES, START_ATTACH_MAX, checkStartAttachments, instructionWithAttachments, saveAttachment } from '../session/attach';
 import { HttpError, json, readBody } from '../util';
 import { buildOverview } from '../mod/overview';
 import { listMedia, resolveMediaPath, sendMediaFile } from '../media';
@@ -317,7 +317,13 @@ async function handle(d: ServerDeps, req: http.IncomingMessage, res: http.Server
   if (p === '/api/fs/dirs' && method === 'GET') return json(res, 200, listDirs(url.searchParams.get('path')));
 
   if (p === '/api/sessions' && method === 'POST') {
-    const body = (await readBody(req)) as StartSessionRequest;
+    const body = (await readBody(req, Math.ceil((ATTACH_MAX_BYTES * 4) / 3) * START_ATTACH_MAX + 1024 * 1024)) as StartSessionRequest;
+    // 添付: 先に確かめる。フォルダで直接なら今ここで保存して指示に付ける(worktree はできてから repos 側で保存する)
+    const atts = checkStartAttachments(body?.attachments);
+    if (body && !body.repoId && !body.resume && atts.length) {
+      body.instruction = await instructionWithAttachments(path.resolve(String(body.cwd || '')), body.instruction, atts);
+    }
+    if (body && !body.repoId) delete body.attachments;
     // フェーズ 2: repoId 指定ならプールの worktree で起動(準備は非同期。状態 starting で返る)
     const session = body && body.repoId ? d.repos.startSession(body) : d.sessions.start(body);
     return json(res, 200, { ok: true, session });
