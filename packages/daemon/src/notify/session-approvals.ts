@@ -17,9 +17,13 @@ const ANSWERED_MS = 15_000;
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
-/** 承認待ちの中身の同一判定に使う */
+/**
+ * 承認待ちの中身の同一判定に使う(質問文と選択肢の番号)。
+ * 選択肢の文字は含めない: 質問の「Other(自由入力)」に打ち込むと、その選択肢の文字が 1 文字ごとに変わり、
+ * そのたびに別の承認とみなして Discord に投稿し直してしまうため(複数選択の ☐/☑ の切り替えも同じ)
+ */
 export function approvalSig(a: Approval): string {
-  return `${a.type}|${a.question}|${a.options.map((o) => `${o.n}.${o.label}`).join('|')}`;
+  return `${a.type}|${a.question}|${a.options.map((o) => o.n).join('|')}`;
 }
 
 /** ボタンにする選択肢(yn 形式は y / n) */

@@ -88,4 +88,46 @@ test('承認待ちで投稿し、押したら答える。古いボタンは答�
   sa.stop();
 });
 
+test('質問の「Other」に打ち込んでも(選択肢の文字が変わっても)投稿し直さない。ボタンも効く', async () => {
+  const ask = (typed: string): Approval => ({
+    type: 'options',
+    question: '赤と青、どちらが好きですか？',
+    options: [
+      { n: '1', label: '赤', selected: false },
+      { n: '2', label: '青', selected: false },
+      { n: '3', label: typed || 'Type something.', selected: true },
+    ],
+  });
+  const s: SessionInfo = { id: 'sid-2', name: 'demo', managed: true, status: 'awaiting_approval', approval: ask('') } as any;
+  const posts: any[] = [];
+  const edits: any[] = [];
+  const answered: string[] = [];
+  const sa = new SessionApprovals({
+    channelId: () => '123',
+    allowed: () => true,
+    session: () => s,
+    post: async (_ch, body) => {
+      posts.push(body);
+      return `m${posts.length}`;
+    },
+    edit: async (_ch, id, body) => void edits.push({ id, body }),
+    respond: async () => undefined,
+  });
+  sa.setApprove((id, n) => void answered.push(`${id}:${n}`));
+  sa.onState({ t: 'session.upsert', session: s });
+  await new Promise((r) => setTimeout(r, 1700));
+  assert.equal(posts.length, 1);
+  for (const t of ['み', 'みど', 'みどり']) {
+    s.approval = ask(t);
+    sa.onState({ t: 'session.upsert', session: s });
+    await new Promise((r) => setTimeout(r, 1700));
+  }
+  assert.equal(posts.length, 1, '打ち込むたびに投稿し直している');
+  assert.equal(edits.length, 0);
+  const id = (posts[0].components[0].components[0] as any).custom_id;
+  await sa.onInteraction({ kind: 'button', id: 'i', token: 't', customId: id, command: '', userId: 'me', userName: 'u', channelId: '123', messageId: 'm1' });
+  assert.deepEqual(answered, ['sid-2:1']);
+  sa.stop();
+});
+
 void Promise.all(pending).then(() => console.log(`\nsession-approvals: ${passed} passed`));
