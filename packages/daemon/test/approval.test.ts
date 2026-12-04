@@ -118,4 +118,58 @@ test('ヒントも質問文もない「❯ 1.」の残骸は検出しない', ()
   assert.equal(detectApproval(answeredLater, 'C:\\x'), null);
 });
 
+// 複数選択の AskUserQuestion(v2.1.336 の画面): 数字はチェックの切り替え、送るのは番号の無い「Submit」行
+const multi = (cursorOnSubmit: boolean) => [
+  '─'.repeat(100),
+  '←  ☐ 果物  ✔ Submit  →',
+  '',
+  '好きな果物は？(複数可)',
+  '',
+  `${cursorOnSubmit ? '  ' : '❯ '}1. [✔] りんご`,
+  '     りんご',
+  '  2. [ ] みかん',
+  '     みかん',
+  '  3. [ ] ぶどう',
+  '     ぶどう',
+  '  4. [ ] Type something',
+  `${cursorOnSubmit ? '❯ ' : '     '}Submit`,
+  '─'.repeat(100),
+  '  5. Chat about this',
+  '',
+  'Enter to select · ↑/↓ to navigate · Esc to cancel',
+];
+
+test('複数選択: Submit 行を選択肢に入れ、矢印で移って Enter で送る', () => {
+  const a = detectApproval(multi(false), 'C:\\x')!;
+  assert.deepEqual(
+    a.options.map((o) => o.n + (o.selected ? '*' : '')),
+    ['1*', '2', '3', '4', 'submit', '5'],
+  );
+  assert.equal(a.options[4].label, 'Submit');
+  assert.deepEqual(approvalKeys(a, 'submit'), ['\x1b[B', '\x1b[B', '\x1b[B', '\x1b[B', '\r']);
+  // チェックの切り替えは今までどおり数字
+  assert.deepEqual(approvalKeys(a, '2'), ['2']);
+  const b = detectApproval(multi(true), 'C:\\x')!;
+  assert.equal(b.options.find((o) => o.selected)?.n, 'submit');
+  assert.deepEqual(approvalKeys(b, 'submit'), ['\r']);
+  // 送ったあとの確認画面(操作ヒントが無い)
+  const review = detectApproval(
+    [
+      '─'.repeat(100),
+      '←  ☒ 果物  ✔ Submit  →',
+      'Review your answers',
+      ' ● 好きな果物は？(複数可)',
+      '   → みかん, ぶどう',
+      '❯ 1. Submit answers',
+      '  2. Cancel',
+      '─'.repeat(70) + ' ms-test2 ─',
+    ],
+    'C:\\x',
+  )!;
+  assert.equal(review.question, '回答の確認: 好きな果物は？(複数可) → みかん, ぶどう');
+  assert.deepEqual(review.options.map((o) => o.label), ['Submit answers', 'Cancel']);
+  // 単一選択の質問には Submit を足さない
+  assert.ok(!detectApproval(askUser, 'C:\\x')!.options.some((o) => o.n === 'submit'));
+});
+
 console.log(`\n${passed} passed`);

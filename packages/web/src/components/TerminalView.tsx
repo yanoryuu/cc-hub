@@ -6,10 +6,17 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { onTerm } from '../termBus';
 import { subscribe } from '../ws';
 import { sessionApi } from '../api';
+
+/** リンクを新しいタブで開く(デスクトップ版は既定のブラウザで開く) */
+function openLink(url: string): void {
+  if (!/^https?:\/\//i.test(url)) return;
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
 
 export interface TerminalHandle {
   /** 正 = 下へ、負 = 上へ(行数) */
@@ -113,9 +120,13 @@ export const TerminalView = forwardRef<TerminalHandle, Props>(function TerminalV
       scrollback: 5000,
       allowProposedApi: true,
       cursorBlink: false,
+      // Claude Code が出すリンク(OSC 8)も確認なしで開く
+      linkHandler: { activate: (_e, url) => openLink(url) },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    // 画面の中の URL をクリックで開けるようにする
+    term.loadAddon(new WebLinksAddon((_e, url) => openLink(url)));
     term.open(host);
     termRef.current = term;
     fitRef.current = fit;
@@ -200,6 +211,16 @@ export const TerminalView = forwardRef<TerminalHandle, Props>(function TerminalV
       if (document.visibilityState === 'visible') claim();
     };
     window.addEventListener('focus', claim);
+    // 画面を回したら文字の幅を測り直す(回転中に測った幅が残ると、文字の間隔が空いて見える)
+    const onOrient = () =>
+      setTimeout(() => {
+        const fs0 = term.options.fontSize ?? 14;
+        term.options.fontSize = fs0 + 1;
+        term.options.fontSize = fs0;
+        fitNow(true);
+      }, 400);
+    window.addEventListener('orientationchange', onOrient);
+    screen.orientation?.addEventListener?.('change', onOrient);
     document.addEventListener('visibilitychange', onVis);
 
     // タッチスクロール(xterm 内部のジェスチャに横取りされないよう capture で捕捉)
@@ -238,6 +259,8 @@ export const TerminalView = forwardRef<TerminalHandle, Props>(function TerminalV
       unsub();
       offTerm();
       ro.disconnect();
+      window.removeEventListener('orientationchange', onOrient);
+      screen.orientation?.removeEventListener?.('change', onOrient);
       if (roTimer) clearTimeout(roTimer);
       if (postTimer) clearTimeout(postTimer);
       window.removeEventListener('focus', claim);

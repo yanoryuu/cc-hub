@@ -22,6 +22,12 @@ const TRUST_RE = /trust this folder|one you trust|do you trust|trust the files/i
 const BORDER_RE = /^\s*[─━═╌╍┄┅—\-]{3,}/;
 const BOX_RE = /^\s*[│╭╮╰╯┃]/;
 // 選択メニューの操作ヒント(番号なし選択肢の判定に使う)
+/** 複数選択の質問の選択肢(「[ ] りんご」「[✔] みかん」) */
+export const CHECKBOX_RE = /^\[[ ✔✓xX×]\]/;
+/** 複数選択の質問の「送信」行(番号が付かない。複数の質問なら Next) */
+const SUBMIT_RE = /^(?:(❯|>)\s*)?(Submit|Next|送信|次へ)\s*$/;
+/** 送信行の選択肢の n */
+export const SUBMIT_N = 'submit';
 const HINT_RE = /enter\s*to\s*(confirm|select)|esc\s*to\s*(cancel|exit)|to\s*navigate|↑\s*\/?\s*↓/i;
 
 export function detectApproval(lines: string[], cwd: string): DetectedApproval | null {
@@ -54,14 +60,34 @@ function detectNumbered(lines: string[], cwd: string): DetectedApproval | null {
       options.push({ n: m[2], label: m[3], selected: !!m[1], line: i });
     }
   });
-  if (options.length < 2 || !hasCursorMark) return null;
+  // 複数選択の質問でカーソルが「❯ Submit」にあるときは、番号付きの行にカーソル印が無い
+  const cursorOnSubmit = lines.some((l) => SUBMIT_RE.exec(l.replace(/[│┃]/g, '').trim())?.[1]);
+  if (options.length < 2 || (!hasCursorMark && !cursorOnSubmit)) return null;
   // 同じ番号が重複している場合(古いリストが画面に残っている等)は、最後の連番だけを使う
   let start = 0;
   for (let i = 1; i < options.length; i++) if (options[i].n === '1') start = i;
   const opts = options.slice(start);
-  if (opts.length < 2 || !opts.some((o) => o.selected)) return null;
+  if (opts.length < 2) return null;
   const first = opts[0].line;
-  const last = opts[opts.length - 1].line;
+  let last = opts[opts.length - 1].line;
+  // 複数選択の質問: 数字キーはチェックを切り替えるだけで、送るには番号の無い「Submit」行を選ぶ。
+  // その行を選択肢の並び(画面の上からの順)に入れる
+  const all: { n: string; label: string; selected: boolean; line: number }[] = [...opts];
+  if (opts.some((o) => CHECKBOX_RE.test(o.label))) {
+    for (let i = first + 1; i < Math.min(lines.length, last + 4); i++) {
+      if (opts.some((o) => o.line === i)) continue;
+      const m = lines[i].replace(/[│┃]/g, '').trim().match(SUBMIT_RE);
+      if (!m) continue;
+      const at = all.findIndex((o) => o.line > i);
+      const item = { n: SUBMIT_N, label: m[2], selected: !!m[1], line: i };
+      if (at < 0) all.push(item);
+      else all.splice(at, 0, item);
+      if (item.selected) for (const o of all) if (o !== item) o.selected = false;
+      last = Math.max(last, i);
+      break;
+    }
+  }
+  if (!all.some((o) => o.selected)) return null;
   // 質問文: 選択肢の上 10 行以内で、既知の質問パターン > '?' を含む行 > 直上の意味のある行 の順に採用
   // (AskUserQuestion のダイアログは「赤と青、どちらが好きですか？」のような自由な文になる)
   let question: string | null = null;
@@ -76,6 +102,17 @@ function detectNumbered(lines: string[], cwd: string): DetectedApproval | null {
     if (!question && /[?？]\s*$/.test(t)) question = t;
     if (!fallback && !/^[☐☑✔]/.test(t)) fallback = t;
   }
+  // 複数選択(や複数の質問)の最後の確認画面「Review your answers」: 操作ヒントも「?」で終わる行も無いので、
+  // 見出しで見分けて、質問と答えを質問文にする(例: 「回答の確認: 好きな果物は？ → みかん, ぶどう」)
+  const review = lines.slice(Math.max(0, first - 12), first).findIndex((l) => /^\s*Review your answers\s*$/i.test(l));
+  if (review >= 0) {
+    const from = Math.max(0, first - 12) + review + 1;
+    const body = lines
+      .slice(from, first)
+      .map((l) => l.replace(/[│┃●]/g, '').trim())
+      .filter((t) => t && !BORDER_RE.test(t));
+    question = `回答の確認: ${body.join(' ')}`.slice(0, 500);
+  }
   // 誤検知対策(画面全体を見るため): 質問文があるか、選択肢の下 6 行以内に操作ヒントがあること
   const hint = lines.slice(last + 1, last + 7).some((l) => HINT_RE.test(l));
   if (!question && !hint) return null;
@@ -83,7 +120,7 @@ function detectNumbered(lines: string[], cwd: string): DetectedApproval | null {
   return {
     type: 'options',
     question: question || fallback || 'Claude が確認を求めています',
-    options: opts.map(({ n, label, selected }) => ({ n, label, selected })),
+    options: all.map(({ n, label, selected }) => ({ n, label, selected })),
     numbered: true,
   };
 }
@@ -160,6 +197,15 @@ export function approvalKeys(a: DetectedApproval, option: string): string[] | nu
   if (!target && /^(y|yes)$/i.test(opt)) target = a.options.find((o) => /^yes/i.test(o.label)) ?? a.options[0];
   if (!target && /^(n|no)$/i.test(opt)) target = a.options.find((o) => /^no/i.test(o.label)) ?? a.options[a.options.length - 1];
   if (!target) return null;
+  // 番号の無い行(複数選択の Submit)は、選択中の位置から ↑↓ で移って Enter
+  if (a.numbered && !/^\d+$/.test(target.n)) {
+    const cur = Math.max(0, a.options.findIndex((o) => o.selected));
+    const to = a.options.indexOf(target);
+    const keys: string[] = [];
+    for (let i = 0; i < Math.abs(to - cur); i++) keys.push(to > cur ? '\x1b[B' : '\x1b[A');
+    keys.push('\r');
+    return keys;
+  }
   if (a.numbered) return [target.n];
   const cur = Math.max(0, a.options.findIndex((o) => o.selected));
   const to = a.options.indexOf(target);

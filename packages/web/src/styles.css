@@ -1,6 +1,12 @@
 /* CC Hub — Apple Human Interface Guidelines に沿ったダーク外観(システムカラー・SF / ヒラギノ系フォント・44pt のタップ領域)
    部品の見た目の上書きは hig.css。読みやすさ優先: コントラストは WCAG AA 以上
    色を変えたら node packages/web/scripts/contrast.mjs でコントラスト比を確認する */
+/* iOS は横向きにすると文字を自動で大きくする。端末の文字幅がその大きさで測られて、縦に戻すと文字の間隔が空いたり
+   画面がずれたりするので、自動の拡大を止める */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
 :root {
   --bg: #0e0e10;
   --bg-term: #0b0b0d;

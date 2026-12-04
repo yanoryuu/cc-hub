@@ -26,6 +26,13 @@ function fitStandaloneHeight(): void {
 }
 fitStandaloneHeight();
 
+// 画面を回したあと、横にずれたスクロール位置が残ることがある(アプリの画面は横にスクロールしない)
+window.addEventListener('orientationchange', () =>
+  setTimeout(() => {
+    if (window.scrollX !== 0) window.scrollTo(0, window.scrollY);
+  }, 400),
+);
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
