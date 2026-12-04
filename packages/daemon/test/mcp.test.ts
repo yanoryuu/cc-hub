@@ -1,6 +1,7 @@
 // CC Hub の MCP サーバーのツール定義と入力の検証のテスト。
 // 実行: npm run test -w @cc-hub/daemon
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import type { SessionInfo } from '@cc-hub/shared';
 import { START_MAX, TOOLS, ToolInputError, callTool, listToolsResult, resetStartLog, sessionForCwd, validateArgs } from '../src/mcp/tools';
 
@@ -25,6 +26,7 @@ test('ツールの一覧は契約どおり', () => {
     TOOLS.map((t) => t.name),
     [
       'list_servers',
+      'add_server',
       'request_deploy',
       'get_deploy_status',
       'list_sessions',
@@ -119,6 +121,34 @@ test('callTool: 引数の誤りは ToolInputError、cwd が無いと共通の指
   await assert.rejects(callTool('get_deploy_status', { deployId: 'nope' }, deps, { sessionId: null }), /見つかりません/);
   await assert.rejects(callTool('request_deploy', { server: 'a', note: 'b', localDir: 'dist' }, deps, { sessionId: null }), /cwd も指定/);
   assert.deepEqual(await callTool('list_servers', {}, deps, { sessionId: null }), { servers: [] });
+});
+
+test('add_server: パスワードは受け取らない・相対パスは cwd 基準・同じ名前はエラー', async () => {
+  const created: any[] = [];
+  const deps = {
+    deploy: {
+      findServer: (n: string) => (n === '既存' ? { id: 'x' } : null),
+      createServer: async (b: any) => {
+        created.push(b);
+        return { id: 'new', ...b, port: 22, auth: { type: b.auth.type, hasSecret: false }, lastDeployAt: null };
+      },
+    } as any,
+    sessions: () => ({}),
+    instructions: {} as any,
+    repoIdForCwd: () => null,
+  };
+  const base = { cwd: 'D:\\AITEST\\site', name: '本番', protocol: 'sftp', host: 'example.com', username: 'u', remoteDir: '/www' };
+  assert.throws(() => validateArgs('add_server', { ...base, password: 'p' }), /不明な引数です: password/);
+  assert.throws(() => validateArgs('add_server', { ...base, protocol: 'http' }), /使えない値/);
+  assert.throws(() => validateArgs('add_server', { ...base, deleteExtra: true }), /不明な引数です: deleteExtra/);
+  const r: any = await callTool('add_server', { ...base, defaultLocalDir: 'dist' }, deps, { sessionId: null });
+  assert.equal(created[0].defaultLocalDir, path.resolve('D:\\AITEST\\site', 'dist'));
+  assert.equal(created[0].deleteExtra, false);
+  assert.equal(created[0].auth.type, 'password');
+  assert.equal('secret' in created[0], false);
+  assert.equal(r.server.hasSecret, false);
+  assert.match(r.message, /パスワードを入力/);
+  await assert.rejects(callTool('add_server', { ...base, name: '既存' }, deps, { sessionId: null }), /同じ名前/);
 });
 
 /** プロジェクトの機能の偽物(起動したリクエストと登録したフォルダを記録する) */

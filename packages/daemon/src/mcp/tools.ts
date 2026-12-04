@@ -50,6 +50,32 @@ export const TOOLS: ToolDef[] = [
     readOnly: true,
   },
   {
+    name: 'add_server',
+    description:
+      'アップロード先のサーバー(レンタルサーバーなどの FTP / FTPS / SFTP)を CC Hub に新しく登録します。ユーザーに頼まれたときだけ使ってください。' +
+      'パスワードはこのツールでは受け取りません(会話に残さないため)。パスワード認証なら、登録後にユーザーへ「CC Hub の設定 → サーバーでパスワードを入力して接続テストしてください」と伝えてください。' +
+      'パスワードを会話でユーザーに聞かないでください。SFTP の鍵認証なら keyPath に秘密鍵ファイルの絶対パスを渡します(鍵の中身は渡さない)。' +
+      '既に同じ名前のサーバーがあるとエラーになります(登録済みのサーバーの変更・削除は CC Hub の画面で行います)。' +
+      'リモートの余分なファイルを消す設定(deleteExtra)は、ここでは常にオフで登録します。登録後は request_deploy でこのサーバーへのアップロードを申請できます。',
+    props: {
+      cwd: CWD_PROP,
+      name: { type: 'string', description: 'サーバーの表示名(例: 「ポートフォリオ本番」)。request_deploy でこの名前を使います', maxLength: 100 },
+      protocol: { type: 'string', description: '接続方式', enum: ['ftp', 'ftps', 'sftp'] },
+      host: { type: 'string', description: 'ホスト名(例: sv1234.xserver.jp)', maxLength: 255 },
+      port: { type: 'string', description: 'ポート番号(省略時は SFTP 22 / FTP・FTPS 21)', maxLength: 5 },
+      username: { type: 'string', description: 'ログインのユーザー名', maxLength: 200 },
+      keyPath: { type: 'string', description: 'SFTP の鍵認証にするときの秘密鍵ファイルの絶対パス(省略時はパスワード認証)', maxLength: 1000 },
+      remoteDir: { type: 'string', description: 'アップロード先のフォルダ(例: /home/user/example.com/public_html/portfolio)', maxLength: 1000 },
+      publicUrl: { type: 'string', description: '公開 URL(例: https://example.com/portfolio/)', maxLength: 1000 },
+      defaultLocalDir: { type: 'string', description: '既定のアップロード元のフォルダ(ビルド出力なら dist など。相対パスは cwd 基準)', maxLength: 1000 },
+      buildCommand: { type: 'string', description: 'アップロード前に実行するビルドコマンド(例: npm run build。アップロード元のプロジェクトのフォルダで実行)', maxLength: 1000 },
+      exclude: { type: 'array', description: '送らないもの(例: ["*.map", "drafts/"]。.git・node_modules・.cc-hub は常に除外)', maxItems: 100 },
+      note: { type: 'string', description: 'メモ(用途など)', maxLength: 2000 },
+    },
+    required: ['cwd', 'name', 'protocol', 'host', 'username', 'remoteDir'],
+    readOnly: false,
+  },
+  {
     name: 'request_deploy',
     description:
       'サーバーへのアップロード(デプロイ)を申請します。このツールはすぐには送信しません。' +
@@ -375,6 +401,11 @@ function serverSummary(s: ServerInfo) {
     name: s.name,
     protocol: s.protocol,
     host: s.host,
+    port: s.port,
+    username: s.username,
+    auth: s.auth.type,
+    /** パスワード / 鍵が設定済みか(false ならユーザーが CC Hub の画面で入力する必要がある) */
+    hasSecret: s.auth.type === 'key' ? true : s.auth.hasSecret,
     remoteDir: s.remoteDir,
     publicUrl: s.publicUrl,
     defaultLocalDir: s.defaultLocalDir,
@@ -463,6 +494,36 @@ export async function callTool(name: string, rawArgs: unknown, d: McpDeps, ctx: 
   switch (name) {
     case 'list_servers':
       return { servers: d.deploy.serverList().map(serverSummary) };
+    case 'add_server': {
+      if (d.deploy.findServer(a.name)) throw new ToolInputError(`同じ名前のサーバーがあります: ${a.name}(変更は CC Hub の画面で行います。別のサーバーなら別の名前にしてください)`);
+      let defaultLocalDir: string | null = a.defaultLocalDir ? String(a.defaultLocalDir).trim() : null;
+      if (defaultLocalDir && !path.isAbsolute(defaultLocalDir)) defaultLocalDir = path.resolve(a.cwd, defaultLocalDir);
+      const s = await d.deploy.createServer({
+        name: a.name,
+        protocol: a.protocol,
+        host: String(a.host).trim(),
+        port: a.port ? String(a.port).trim() : null,
+        username: a.username,
+        auth: a.keyPath ? { type: 'key', keyPath: String(a.keyPath).trim() } : { type: 'password' },
+        remoteDir: a.remoteDir,
+        publicUrl: a.publicUrl ?? null,
+        defaultLocalDir,
+        buildCommand: a.buildCommand ?? null,
+        exclude: a.exclude ?? [],
+        deleteExtra: false,
+        note: a.note ?? '',
+      });
+      const needSecret = s.auth.type === 'password';
+      return {
+        server: serverSummary(s),
+        message:
+          `サーバー「${s.name}」を CC Hub に登録しました。` +
+          (needSecret
+            ? 'パスワードはまだ設定されていません。ユーザーに「CC Hub の設定 → サーバーで、このサーバーのパスワードを入力して接続テストしてください」と伝えてください(パスワードを会話で聞かないでください)。'
+            : 'ユーザーに CC Hub の設定 → サーバーで接続テストをしてもらってください。') +
+          'その後 request_deploy でアップロードを申請できます。',
+      };
+    }
     case 'request_deploy': {
       const s = caller();
       let localDir = a.localDir ?? null;
