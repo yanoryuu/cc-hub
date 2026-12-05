@@ -155,3 +155,39 @@ export function listDirs(raw: string | null | undefined): DirsResult {
   if (kept.length > picked.length) res.truncated = true;
   return res;
 }
+
+/** Windows で使えない名前(拡張子が付いていても不可) */
+const RESERVED_RE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
+
+/** 新しいフォルダの名前を確かめる。だめなら理由を返す */
+export function checkFolderName(raw: unknown): string | null {
+  const name = String(raw ?? '').trim();
+  if (!name) return 'フォルダ名を入力してください';
+  if (name.length > 200) return 'フォルダ名が長すぎます(200 文字まで)';
+  if (/[\\/:*?"<>|\x00-\x1f]/.test(name)) return 'フォルダ名に \\ / : * ? " < > | は使えません';
+  if (name === '.' || name === '..' || /[. ]$/.test(name)) return 'フォルダ名の最後に「.」や空白は使えません';
+  if (RESERVED_RE.test(name)) return `「${name}」は Windows で使えない名前です`;
+  return null;
+}
+
+/** POST /api/fs/mkdir: parent の中に name のフォルダを作る(既にあればエラー) */
+export function makeDir(parentRaw: unknown, nameRaw: unknown): { ok: true; path: string; entry: DirEntry } {
+  const parentIn = String(parentRaw ?? '').trim();
+  if (!parentIn || parentIn.includes('\0')) throw new HttpError(400, '作る場所(親フォルダ)を指定してください');
+  if (!path.isAbsolute(parentIn) && !/^[a-zA-Z]:$/.test(parentIn)) throw new HttpError(400, '親フォルダは絶対パスで指定してください');
+  const parent = /^[a-zA-Z]:$/.test(parentIn) ? `${parentIn}\\` : path.resolve(parentIn);
+  if (!isDir(parent)) throw new HttpError(404, `親フォルダがありません: ${parent}`);
+  const bad = checkFolderName(nameRaw);
+  if (bad) throw new HttpError(400, bad);
+  const name = String(nameRaw).trim();
+  const target = path.join(parent, name);
+  if (exists(target)) throw new HttpError(409, `同じ名前のフォルダ(またはファイル)があります: ${target}`);
+  try {
+    fs.mkdirSync(target);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'EPERM' || code === 'EACCES') throw new HttpError(403, `この場所にはフォルダを作れません(アクセス権がありません): ${parent}`);
+    throw new HttpError(500, `フォルダを作れませんでした: ${(e as Error).message}`);
+  }
+  return { ok: true, path: target, entry: dirEntry(target, name) };
+}

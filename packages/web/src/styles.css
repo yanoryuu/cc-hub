@@ -6234,6 +6234,54 @@ th[aria-sort='descending'] .th-arrow {
 .folder-input input {
   flex: 1;
 }
+/* 新しいフォルダを作る(新規セッションのフォルダ / フォルダブラウザ) */
+.nf-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px 0;
+}
+.nf-made {
+  overflow-wrap: anywhere;
+}
+.nf-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2, transparent);
+}
+.nf-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nf-label {
+  font-size: 12px;
+  color: var(--dim);
+}
+.nf-name,
+.fb-mkdir {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.nf-name input,
+.fb-mkdir input {
+  flex: 1;
+  min-width: 0;
+}
+.nf-preview {
+  overflow-wrap: anywhere;
+}
+.fb-mk {
+  margin-left: auto;
+  flex-shrink: 0;
+}
 .fb-backdrop {
   z-index: 70;
 }

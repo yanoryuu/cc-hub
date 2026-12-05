@@ -22,7 +22,7 @@ import { handleMcp, type McpHttpDeps } from '../mcp/server';
 import { cleanupBranches, listBranches } from '../repo/branches';
 import { generateSlug } from '../repo/slug';
 import { historyEntry, listProjects, queryHistory, readMessages } from '../history';
-import { listDirs } from '../fsdirs';
+import { listDirs, makeDir } from '../fsdirs';
 import { handleGame } from '../game/capture';
 import { listSkills } from '../skills';
 import { listMcp } from '../mcp';
@@ -315,6 +315,10 @@ async function handle(d: ServerDeps, req: http.IncomingMessage, res: http.Server
   }
 
   if (p === '/api/fs/dirs' && method === 'GET') return json(res, 200, listDirs(url.searchParams.get('path')));
+  if (p === '/api/fs/mkdir' && method === 'POST') {
+    const body = await readBody(req);
+    return json(res, 200, makeDir(body?.parent, body?.name));
+  }
 
   if (p === '/api/sessions' && method === 'POST') {
     const body = (await readBody(req, Math.ceil((ATTACH_MAX_BYTES * 4) / 3) * START_ATTACH_MAX + 1024 * 1024)) as StartSessionRequest;

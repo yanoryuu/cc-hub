@@ -1,6 +1,6 @@
 // フォルダの選択: パス入力欄 + 「参照…」。デスクトップ版(Electron)は Windows のフォルダ選択ダイアログ、
 // ブラウザ / スマホは /api/fs/dirs を使ったアプリ内のフォルダブラウザを開く
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { DirEntry } from '@cc-hub/shared';
 import { api, errText } from '../api';
@@ -17,6 +17,120 @@ async function fetchDirs(path: string): Promise<DirList> {
     `/api/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`,
   );
   return { path: r.path ?? path, parent: r.parent ?? null, dirs: r.dirs ?? [] };
+}
+
+/** parent の中に name のフォルダを作り、そのパスを返す */
+export async function createFolder(parent: string, name: string): Promise<string> {
+  const r = await api<{ path: string }>('/api/fs/mkdir', { parent, name });
+  return r.path;
+}
+
+/** ひとつ上のフォルダ("D:\\a\\b" → "D:\\a"、"D:\\a" → "D:\\") */
+export function parentDir(p: string): string {
+  const t = p.trim().replace(/[\\/]+$/, '');
+  const i = Math.max(t.lastIndexOf('\\'), t.lastIndexOf('/'));
+  if (i < 0) return '';
+  const up = t.slice(0, i);
+  return /^[a-z]:$/i.test(up) ? `${up}\\` : up || '/';
+}
+
+const PARENT_KEY = 'cc-hub.newFolderParent';
+
+/** 「新しいフォルダを作る」: 作る場所 + 名前 → 作ったフォルダを onCreated に渡す */
+export function NewFolderRow({ guessParent, onCreated }: { guessParent: string; onCreated: (path: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [parent, setParent] = useState('');
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [made, setMade] = useState<string | null>(null);
+
+  const start = () => {
+    let saved = '';
+    try {
+      saved = localStorage.getItem(PARENT_KEY) ?? '';
+    } catch {
+      /* 使えない環境 */
+    }
+    setParent(saved || guessParent);
+    setName('');
+    setErr(null);
+    setOpen(true);
+  };
+
+  const create = async () => {
+    if (busy) return;
+    if (!parent.trim()) return setErr('作る場所を選んでください');
+    if (!name.trim()) return setErr('フォルダ名を入力してください');
+    setBusy(true);
+    setErr(null);
+    try {
+      const p = await createFolder(parent.trim(), name.trim());
+      try {
+        localStorage.setItem(PARENT_KEY, parent.trim());
+      } catch {
+        /* 使えない環境 */
+      }
+      onCreated(p);
+      setMade(p);
+      setOpen(false);
+    } catch (e) {
+      setErr(errText(e, 'フォルダを作れませんでした'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!open) {
+    return (
+      <div className="nf-row">
+        <button type="button" className="link-btn" onClick={start}>
+          ＋ 新しいフォルダを作る
+        </button>
+        {made && <span className="muted small nf-made">作成しました: <span className="mono">{made}</span></span>}
+      </div>
+    );
+  }
+  return (
+    <div className="nf-box">
+      <div className="nf-head">
+        <b>新しいフォルダを作る</b>
+        <button type="button" className="btn sm ghost" onClick={() => setOpen(false)}>
+          やめる
+        </button>
+      </div>
+      <label className="nf-label">作る場所</label>
+      <FolderInput value={parent} onChange={setParent} label="新しいフォルダを作る場所" />
+      <label className="nf-label" htmlFor="nf-name">
+        フォルダ名
+      </label>
+      <div className="nf-name">
+        <input
+          id="nf-name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="例: my-new-app"
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          autoFocus
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void create();
+            }
+          }}
+        />
+        <button type="button" className="btn primary" disabled={busy || !name.trim() || !parent.trim()} onClick={() => void create()}>
+          {busy ? <Spinner /> : null}作成
+        </button>
+      </div>
+      {parent.trim() && name.trim() && (
+        <div className="muted small mono nf-preview">{`${parent.trim().replace(/[\\/]+$/, '')}${parent.includes('/') && !parent.includes('\\') ? '/' : '\\'}${name.trim()}`}</div>
+      )}
+      {err && <div className="form-error">{err}</div>}
+    </div>
+  );
 }
 
 /** "D:\WorkTree\shop-web" → [["D:\", "D:\"], ["WorkTree", "D:\WorkTree"], ["shop-web", "D:\WorkTree\shop-web"]] */
@@ -138,6 +252,12 @@ export function FolderBrowserModal({
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('');
+  // 新しいフォルダ(null = 閉じている)
+  const [mk, setMk] = useState<string | null>(null);
+  const [mkErr, setMkErr] = useState<string | null>(null);
+  const [mkBusy, setMkBusy] = useState(false);
+  const mkOpen = useRef(false);
+  mkOpen.current = mk !== null;
 
   // ドライブ / ホーム(ショートカット用)
   useEffect(() => {
@@ -174,6 +294,12 @@ export function FolderBrowserModal({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.stopPropagation();
+      // 新しいフォルダの入力中なら、それだけを閉じる
+      if (mkOpen.current) {
+        setMk(null);
+        setMkErr(null);
+        return;
+      }
       onClose();
     };
     window.addEventListener('keydown', onKey, true);
@@ -186,6 +312,21 @@ export function FolderBrowserModal({
     const dirs = data?.dirs ?? [];
     return q ? dirs.filter((d) => d.name.toLowerCase().includes(q)) : dirs;
   }, [data, filter]);
+
+  const mkCreate = async () => {
+    if (mk === null || !mk.trim() || !cur || mkBusy) return;
+    setMkBusy(true);
+    setMkErr(null);
+    try {
+      const p = await createFolder(cur, mk.trim());
+      setMk(null);
+      setPath(p); // 作ったフォルダの中へ移る
+    } catch (e) {
+      setMkErr(errText(e, 'フォルダを作れませんでした'));
+    } finally {
+      setMkBusy(false);
+    }
+  };
 
   return createPortal(
     <div className="modal-backdrop fb-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -243,7 +384,53 @@ export function FolderBrowserModal({
                 <span className="muted">ドライブとホーム</span>
               )}
             </nav>
+            <button
+              type="button"
+              className="btn sm fb-mk"
+              disabled={!cur || mk !== null}
+              onClick={() => {
+                setMk('');
+                setMkErr(null);
+              }}
+              title={cur ? `${cur} の中に新しいフォルダを作る` : 'フォルダを開いてから作れます'}
+            >
+              ＋ 新しいフォルダ
+            </button>
           </div>
+          {mk !== null && (
+            <div className="fb-mkdir">
+              <input
+                value={mk}
+                onChange={(e) => setMk(e.target.value)}
+                placeholder="新しいフォルダの名前"
+                aria-label="新しいフォルダの名前"
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+                autoFocus
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void mkCreate();
+                  }
+                }}
+              />
+              <button type="button" className="btn sm primary" disabled={!mk.trim() || mkBusy} onClick={() => void mkCreate()}>
+                {mkBusy ? <Spinner /> : null}作成
+              </button>
+              <button
+                type="button"
+                className="btn sm ghost"
+                onClick={() => {
+                  setMk(null);
+                  setMkErr(null);
+                }}
+              >
+                やめる
+              </button>
+            </div>
+          )}
+          {mkErr && <div className="form-error">{mkErr}</div>}
           <input
             className="fb-filter"
             value={filter}

@@ -8,7 +8,7 @@ import { useHub } from '../store';
 import { fmtAgo, fmtDate, projectLabel } from '../util';
 import { matchQuery, useProjectCatalog, useRecentProjects } from '../home';
 import { normPath } from '../project';
-import { FolderInput } from './FolderPicker';
+import { FolderInput, NewFolderRow, parentDir } from './FolderPicker';
 import { KIND_LABEL, poolCounts, useRepoList, useWorktreesByRepo } from '../repo';
 import { Spinner } from './RepoCommon';
 import { fileToBase64 } from '../composer';
@@ -767,6 +767,13 @@ function FolderTab({ preset, busy, err, setErr, start, onClose, draft, fieldsRef
           <span className="muted small">(worktree は使わず、このフォルダで直接動きます)</span>
         </span>
         <FolderInput value={cwd} onChange={setCwd} label="作業ディレクトリ" />
+        <NewFolderRow
+          guessParent={cwd.trim() ? parentDir(cwd) : options[0] ? parentDir(options[0].path) : ''}
+          onCreated={(p) => {
+            setCwd(p);
+            setErr(null);
+          }}
+        />
         <input
           type="search"
           className="ns-search"
