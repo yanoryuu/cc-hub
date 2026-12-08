@@ -37,7 +37,7 @@ import { FirebaseInfoService } from './firebase/info';
 import { IntegrationTokens } from './integration/tokens';
 import { IntegrationEvents } from './integration/events';
 
-const VERSION = '0.2.8';
+const VERSION = '0.2.9';
 
 function main(): void {
   // macOS: アプリから起動したときの短い PATH を補い、git の GitHub 認証を gh に任せる(子プロセスにも効く)
