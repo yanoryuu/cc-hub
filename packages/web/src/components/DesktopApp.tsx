@@ -29,6 +29,7 @@ import { HistoryView } from './History';
 import { TOP_ORDER } from './TopBar';
 import { Overview } from './Overview';
 import { isMod } from '../util';
+import { PanelHandle, usePanelWidths } from './PanelResize';
 
 function ApprovalDrawer() {
   const open = useHub((s) => s.approvalDrawer);
@@ -196,11 +197,14 @@ export function DesktopApp() {
   // セッション以外(リポジトリ / PR / スキル / MCP)の表示中は右パネルを畳んで中央を広げる
   const wide = view !== 'session' && view !== 'game';
   const setTopView = useHub((s) => s.setTopView);
+  const panels = usePanelWidths(!wide);
 
   return (
     <div className="desk">
       <TopBar />
-      <div className={`desk-body ${wide ? 'wide' : ''}`}>
+      <div className={`desk-body ${wide ? 'wide' : ''}`} ref={panels.bodyRef} style={panels.style}>
+        <PanelHandle which="side" width={panels.side} set={panels.set} />
+        {!wide && <PanelHandle which="right" width={panels.right} set={panels.set} />}
         <aside className="sidebar">
           <div className="side-head">
             <span className="side-head-title">セッション</span>

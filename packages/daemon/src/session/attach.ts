@@ -15,16 +15,55 @@ const EXT_BY_MIME: Record<string, string> = {
   'image/bmp': '.bmp',
   'image/svg+xml': '.svg',
   'application/pdf': '.pdf',
+  'application/zip': '.zip',
   'text/plain': '.txt',
   'text/markdown': '.md',
   'text/csv': '.csv',
   'text/html': '.html',
 };
 
-/** 受け付ける MIME(image/* と text/* と application/pdf) */
+/** 拡張子 → MIME。Windows のブラウザは .md などの MIME を空で渡す(→ application/octet-stream)ので、そのときは拡張子で決める */
+const MIME_BY_EXT: Record<string, string> = {
+  '.md': 'text/markdown',
+  '.markdown': 'text/markdown',
+  '.mdx': 'text/markdown',
+  '.txt': 'text/plain',
+  '.log': 'text/plain',
+  '.csv': 'text/csv',
+  '.tsv': 'text/tab-separated-values',
+  '.json': 'text/plain',
+  '.yaml': 'text/plain',
+  '.yml': 'text/plain',
+  '.toml': 'text/plain',
+  '.xml': 'text/xml',
+  '.html': 'text/html',
+  '.htm': 'text/html',
+  '.pdf': 'application/pdf',
+  '.zip': 'application/zip',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.svg': 'image/svg+xml',
+};
+
+/** MIME が空・不明(application/octet-stream)なら、ファイル名の拡張子から決める */
+export function resolveMime(name: string, mime: string): string {
+  const m = String(mime || '').toLowerCase().split(';')[0].trim();
+  if (m && m !== 'application/octet-stream') return m;
+  const ext = path.extname(String(name ?? '').split(/[\\/]/).pop() ?? '').toLowerCase();
+  return MIME_BY_EXT[ext] ?? m;
+}
+
+/** zip の MIME(Windows の Chrome / Edge は application/x-zip-compressed で渡す) */
+const ZIP_MIMES = new Set(['application/zip', 'application/x-zip-compressed', 'application/x-zip']);
+
+/** 受け付ける MIME(image/* と text/* と application/pdf と zip) */
 export function isAllowedMime(mime: string): boolean {
   const m = String(mime || '').toLowerCase().split(';')[0].trim();
-  return /^image\/[a-z0-9.+-]+$/.test(m) || /^text\/[a-z0-9.+-]+$/.test(m) || m === 'application/pdf';
+  return /^image\/[a-z0-9.+-]+$/.test(m) || /^text\/[a-z0-9.+-]+$/.test(m) || m === 'application/pdf' || ZIP_MIMES.has(m);
 }
 
 const RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
@@ -93,8 +132,9 @@ export interface AttachRequest {
 
 /** 添付を保存して cwd からの相対パス(/ 区切り)を返す */
 export async function saveAttachment(cwd: string, body: AttachRequest): Promise<string> {
-  const mime = String(body?.mime ?? '');
-  if (!isAllowedMime(mime)) throw new HttpError(415, `この種類のファイルは添付できません: ${mime || '(不明)'}(画像・テキスト・PDF のみ)`);
+  const mime = resolveMime(String(body?.name ?? ''), String(body?.mime ?? ''));
+  if (!isAllowedMime(mime))
+    throw new HttpError(415, `この種類のファイルは添付できません: ${mime || '(不明)'}(画像・テキスト(.md など)・PDF・zip のみ)`);
   const b64 = String(body?.dataBase64 ?? '').replace(/^data:[^,]*,/, '');
   if (!b64) throw new HttpError(400, 'dataBase64 が空です');
   if (b64.length > Math.ceil((ATTACH_MAX_BYTES * 4) / 3) + 8) throw new HttpError(413, '10 MB を超えるファイルは添付できません');
@@ -124,4 +164,32 @@ export async function saveAttachment(cwd: string, body: AttachRequest): Promise<
     console.error('[attach] .git/info/exclude に追加できませんでした', (e as Error).message);
   }
   return rel;
+}
+
+/** 新規セッションで一度に添付できる数 */
+export const START_ATTACH_MAX = 5;
+
+/** 新規セッションの添付を、保存する前に確かめる(種類・大きさ・数)。だめなら 4xx を投げる */
+export function checkStartAttachments(list: unknown): AttachRequest[] {
+  if (list == null) return [];
+  if (!Array.isArray(list)) throw new HttpError(400, 'attachments は配列で指定してください');
+  if (list.length > START_ATTACH_MAX) throw new HttpError(400, `添付は ${START_ATTACH_MAX} 個までです`);
+  for (const a of list as AttachRequest[]) {
+    const mime = resolveMime(String(a?.name ?? ''), String(a?.mime ?? ''));
+    if (!isAllowedMime(mime))
+      throw new HttpError(415, `この種類のファイルは添付できません: ${String(a?.name ?? '') || mime || '(不明)'}(画像・テキスト(.md など)・PDF・zip のみ)`);
+    const b64 = String(a?.dataBase64 ?? '').replace(/^data:[^,]*,/, '');
+    if (!b64) throw new HttpError(400, `ファイルが空です: ${String(a?.name ?? '')}`);
+    if (b64.length > Math.ceil((ATTACH_MAX_BYTES * 4) / 3) + 8) throw new HttpError(413, `10 MB を超えるファイルは添付できません: ${String(a?.name ?? '')}`);
+  }
+  return list as AttachRequest[];
+}
+
+/** 添付を cwd に保存し、指示の後ろに "@.cc-hub/attachments/<名前>" を付けて返す(添付が無ければそのまま) */
+export async function instructionWithAttachments(cwd: string, instruction: string | undefined, list: AttachRequest[]): Promise<string | undefined> {
+  if (!list.length) return instruction;
+  const refs: string[] = [];
+  for (const a of list) refs.push(`@${await saveAttachment(cwd, a)}`);
+  const text = String(instruction ?? '').trim();
+  return text ? `${text} ${refs.join(' ')}` : refs.join(' ');
 }

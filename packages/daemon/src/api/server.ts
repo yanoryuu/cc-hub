@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
-import type { HubState, RegisterRepoRequest, ReleaseMode, StartSessionRequest } from '@cc-hub/shared';
+import type { CreateRepoRequest, HubState, RegisterRepoRequest, ReleaseMode, StartSessionRequest } from '@cc-hub/shared';
 import type { Auth } from './auth';
 import type { SessionManager } from '../session/manager';
 import type { ShellManager } from '../shell/manager';
@@ -22,15 +22,17 @@ import { handleMcp, type McpHttpDeps } from '../mcp/server';
 import { cleanupBranches, listBranches } from '../repo/branches';
 import { generateSlug } from '../repo/slug';
 import { historyEntry, listProjects, queryHistory, readMessages } from '../history';
-import { listDirs } from '../fsdirs';
+import { listDirs, makeDir } from '../fsdirs';
 import { handleGame } from '../game/capture';
 import { listSkills } from '../skills';
 import { listMcp } from '../mcp';
-import { ATTACH_MAX_BYTES, saveAttachment } from '../session/attach';
+import { ATTACH_MAX_BYTES, START_ATTACH_MAX, checkStartAttachments, instructionWithAttachments, saveAttachment } from '../session/attach';
 import { HttpError, json, readBody } from '../util';
 import { buildOverview } from '../mod/overview';
 import { listMedia, resolveMediaPath, sendMediaFile } from '../media';
 import { type IntegrationDeps, handleIntegration } from '../integration/api';
+import { createRepo, inspectNewRepoFolder, listOwners } from '../repo/create';
+import { ghMutate, ghRun } from '../github/gh';
 
 // packages/web/dist。バンドルの出力先(dist / dist-test など)に依らないよう、daemon パッケージのルートを探してから辿る
 // 検証時は環境変数 CC_HUB_WEB_DIST で別のビルド(dist-test など)を配信できる
@@ -315,9 +317,19 @@ async function handle(d: ServerDeps, req: http.IncomingMessage, res: http.Server
   }
 
   if (p === '/api/fs/dirs' && method === 'GET') return json(res, 200, listDirs(url.searchParams.get('path')));
+  if (p === '/api/fs/mkdir' && method === 'POST') {
+    const body = await readBody(req);
+    return json(res, 200, makeDir(body?.parent, body?.name));
+  }
 
   if (p === '/api/sessions' && method === 'POST') {
-    const body = (await readBody(req)) as StartSessionRequest;
+    const body = (await readBody(req, Math.ceil((ATTACH_MAX_BYTES * 4) / 3) * START_ATTACH_MAX + 1024 * 1024)) as StartSessionRequest;
+    // 添付: 先に確かめる。フォルダで直接なら今ここで保存して指示に付ける(worktree はできてから repos 側で保存する)
+    const atts = checkStartAttachments(body?.attachments);
+    if (body && !body.repoId && !body.resume && atts.length) {
+      body.instruction = await instructionWithAttachments(path.resolve(String(body.cwd || '')), body.instruction, atts);
+    }
+    if (body && !body.repoId) delete body.attachments;
     // フェーズ 2: repoId 指定ならプールの worktree で起動(準備は非同期。状態 starting で返る)
     const session = body && body.repoId ? d.repos.startSession(body) : d.sessions.start(body);
     return json(res, 200, { ok: true, session });
@@ -331,6 +343,24 @@ async function handle(d: ServerDeps, req: http.IncomingMessage, res: http.Server
   }
 
   if (p === '/api/repos' && method === 'GET') return json(res, 200, { ok: true, ...d.repos.list() });
+
+  // 「新しく作る」: GitHub にリポジトリを作って(フォルダの中身をプッシュして)登録する
+  if (p === '/api/repos/new/owners' && method === 'GET') return json(res, 200, { ok: true, owners: await listOwners((a) => ghRun(a)) });
+  if (p === '/api/repos/new/inspect' && method === 'POST') {
+    const body = await readBody(req);
+    return json(res, 200, { ok: true, inspect: await inspectNewRepoFolder(String(body?.path ?? '')) });
+  }
+  if (p === '/api/repos/new' && method === 'POST') {
+    const body = (await readBody(req)) as CreateRepoRequest;
+    const repo = await createRepo(body, {
+      ghMutate: (a) => ghMutate(a),
+      ghRead: (a) => ghRun(a),
+      remoteUrl: (id) => `https://github.com/${id}.git`,
+      register: (r) => d.repos.register(r),
+      isRegistered: (id) => Object.keys(d.repos.all()).some((x) => x.toLowerCase() === id.toLowerCase()),
+    });
+    return json(res, 200, { ok: true, repo });
+  }
 
   if (p === '/api/repos' && method === 'POST') {
     const body = (await readBody(req)) as RegisterRepoRequest;

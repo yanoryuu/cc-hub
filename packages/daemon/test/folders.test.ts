@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FolderProjects } from '../src/project/folders';
+import { checkFolderName, makeDir } from '../src/fsdirs';
 
 let passed = 0;
 function test(name: string, fn: () => void): void {
@@ -44,6 +45,21 @@ test('無いフォルダ・相対パス・空は断る', () => {
 test('登録を外す(書き方が違っても外れる)', () => {
   const f = new FolderProjects(store);
   assert.equal(f.remove(ALT).length, 0);
+});
+
+test('新しいフォルダ: 作れる・同じ名前と使えない名前は断る', () => {
+  const base = path.join(BASE, 'mkdir-test');
+  fs.mkdirSync(base, { recursive: true });
+  const r = makeDir(base, ' new-app ');
+  assert.equal(r.path, path.join(path.resolve(base), 'new-app'));
+  assert.ok(fs.statSync(r.path).isDirectory());
+  assert.throws(() => makeDir(base, 'new-app'), /同じ名前/);
+  assert.throws(() => makeDir(base, '../escape'), /使えません/);
+  assert.throws(() => makeDir('relative/dir', 'x'), /絶対パス/);
+  assert.throws(() => makeDir(path.join(base, 'none'), 'x'), /親フォルダがありません/);
+  for (const bad of ['', 'a:b', 'CON', 'nul.txt', 'x.', '..']) assert.ok(checkFolderName(bad), bad);
+  assert.equal(checkFolderName('日本語 フォルダ'), null);
+  fs.rmSync(base, { recursive: true, force: true });
 });
 
 fs.rmSync(BASE, { recursive: true, force: true });

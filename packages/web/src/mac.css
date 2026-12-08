@@ -327,10 +327,10 @@
 
 /* ---------- 本体の段組み ---------- */
 .desk-body {
-  grid-template-columns: 288px minmax(0, 1fr) 320px;
+  grid-template-columns: var(--side-w, 288px) minmax(0, 1fr) var(--right-w, 320px);
 }
 .desk-body.wide {
-  grid-template-columns: 288px minmax(0, 1fr);
+  grid-template-columns: var(--side-w, 288px) minmax(0, 1fr);
 }
 
 /* ---------- サイドバー ---------- */

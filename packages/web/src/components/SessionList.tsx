@@ -1,5 +1,5 @@
 // セッション一覧(並び順を選べる / リポジトリ・cwd ごとにまとめる)。デスクトップのサイドバーとモバイルの一覧で共用
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentNode, SessionInfo } from '@cc-hub/shared';
 import { api, errText, isConflict, repoApi, sessionApi } from '../api';
 import { SORT_LABEL, type SortMode, groupSessions, isFinished, useHub } from '../store';
@@ -8,6 +8,112 @@ import { needsRelease, useSessionWorktree } from '../repo';
 import { fmtTokens, projectKey } from '../project';
 import { CtxMeter, WhereTag, toolText } from './common';
 import { AgentRow, buildTree, countTree } from './AgentTree';
+
+// ---------------------------------------------------------------- 並べ替え(ドラッグ)
+// マウスは押したまま 6px 動かすと、タッチは 350ms 長押しすると、行をつかむ。同じグループの中で動かせる。
+// 離したら並び順を「手動」にして、今の並びを保存する(つかむ前の並び順から始める)。
+type Drop = { id: string; after: boolean };
+type Drag = { id: string; group: string; drop: Drop | null };
+const ROW_SEL = '[data-sid]';
+const NO_DRAG_SEL = '.srow-act, .srow-del, .agent-caret, a, input, select';
+
+function rowAt(x: number, y: number, group: string): { id: string; after: boolean } | null {
+  const el = document.elementFromPoint(x, y)?.closest<HTMLElement>(ROW_SEL);
+  if (!el || el.dataset.gkey !== group) return null;
+  const r = el.getBoundingClientRect();
+  return { id: el.dataset.sid!, after: y > r.top + r.height / 2 };
+}
+
+/** 並べ替えの結果: ids(表示中の順)の中で、id を drop の前後に動かす */
+export function moveId(ids: readonly string[], id: string, drop: Drop): string[] {
+  if (id === drop.id) return [...ids];
+  const rest = ids.filter((x) => x !== id);
+  const at = rest.indexOf(drop.id);
+  if (at < 0) return [...ids];
+  rest.splice(drop.after ? at + 1 : at, 0, id);
+  return rest;
+}
+
+function useRowReorder(onDrop: (id: string, drop: Drop) => void) {
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const dragRef = useRef<Drag | null>(null);
+  const cb = useRef(onDrop);
+  cb.current = onDrop;
+  const update = (d: Drag | null) => {
+    dragRef.current = d;
+    setDrag(d);
+  };
+  // タッチで掴んでいる間はスクロールさせない(passive: false で止める)
+  useEffect(() => {
+    const stop = (e: TouchEvent) => {
+      if (dragRef.current) e.preventDefault();
+    };
+    document.addEventListener('touchmove', stop, { passive: false });
+    return () => document.removeEventListener('touchmove', stop);
+  }, []);
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    const t = e.target as HTMLElement;
+    if (t.closest(NO_DRAG_SEL)) return;
+    const row = t.closest<HTMLElement>(ROW_SEL);
+    if (!row) return;
+    const id = row.dataset.sid!;
+    const group = row.dataset.gkey!;
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    const touch = e.pointerType !== 'mouse';
+    let started = false;
+    const start = () => {
+      started = true;
+      update({ id, group, drop: null });
+      if (touch && navigator.vibrate) navigator.vibrate(15);
+    };
+    const timer = touch ? window.setTimeout(start, 350) : 0;
+    const move = (ev: PointerEvent) => {
+      const dy = Math.abs(ev.clientY - y0);
+      const dx = Math.abs(ev.clientX - x0);
+      if (!started) {
+        if (touch) {
+          if (dx > 8 || dy > 8) end(); // 長押しの前に動いた = スクロール
+          return;
+        }
+        if (dy < 6) return;
+        start();
+      }
+      const d = dragRef.current;
+      if (d) update({ ...d, drop: rowAt(ev.clientX, ev.clientY, group) });
+    };
+    const end = () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+    };
+    const up = () => {
+      end();
+      const d = dragRef.current;
+      if (!started || !d) return;
+      update(null);
+      // 掴んで離したあとのクリックで、セッションを開かない
+      const swallow = (ev: MouseEvent) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+      };
+      window.addEventListener('click', swallow, { capture: true, once: true });
+      window.setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 50);
+      if (d.drop && d.drop.id !== d.id) cb.current(d.id, d.drop);
+    };
+    const cancel = () => {
+      end();
+      update(null);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+  };
+  return { drag, onPointerDown };
+}
 
 // ---------------------------------------------------------------- 開閉の記憶
 // プロジェクト(グループ)は既定で開く → 閉じたものを覚える。セッションのサブエージェントは既定で閉じる → 開いたものを覚える
@@ -171,11 +277,10 @@ function SessionRow({
             <span className="srow-ico" aria-hidden="true">
               {STATUS_ICON[s.status]}
             </span>
-            {STATUS_LABEL[s.status]}
-            {s.idleStopped && s.status === 'stopped' && (
-              <span className="muted" title="入力待ちのまま長く使われていなかったので、メモリを空けるため CC Hub が停止しました。「再開」で続きからできます">
-                (未使用のため)
-              </span>
+            {s.idleStopped && s.status === 'stopped' ? (
+              <span title="入力待ちのまま長く使われていなかったので、メモリを空けるため CC Hub が一時停止しました。「再開」で続きからできます">一時停止</span>
+            ) : (
+              STATUS_LABEL[s.status]
             )}
           </span>
           {sub && (
@@ -278,6 +383,7 @@ export function SessionList({
   const worktrees = useHub((s) => s.worktrees);
   const selectedId = useHub((s) => s.selectedId);
   const opts = useHub((s) => s.sortOpts);
+  const setOpts = useHub((s) => s.setSortOpts);
   const openProject = useHub((s) => s.openProject);
   // いま開いている管理画面のグループを強調する
   const activeProject = useHub((s) => (s.deskView === 'project' || s.mobileProject ? projectKey(s.project) : ''));
@@ -302,6 +408,11 @@ export function SessionList({
     repos,
     opts,
   );
+  const { drag, onPointerDown } = useRowReorder((id, drop) => {
+    // 今の並び(表示中の順)を出発点にして動かし、並び順を「手動」にする
+    const shown = groups.flatMap((g) => g.sessions.map((x) => x.id));
+    setOpts({ sort: 'manual', order: moveId(shown, id, drop) });
+  });
   if (all.length === 0) return <div className="empty">セッションがありません</div>;
   let idx = 0;
   const clearDone = async () => {
@@ -317,7 +428,7 @@ export function SessionList({
     setClearing(false);
   };
   return (
-    <nav className="slist" aria-label="セッション">
+    <nav className={`slist ${drag ? 'reordering' : ''}`} aria-label="セッション" onPointerDown={onPointerDown}>
       {groups.every((g) => g.sessions.length === 0) && <div className="empty small">動いているセッションはありません</div>}
       {groups.map((g) => {
         if (g.sessions.length === 0) return null;
@@ -364,17 +475,24 @@ export function SessionList({
             {open &&
               g.sessions.map((s) => {
                 const i = rowIdx++;
+                const drop = drag?.drop?.id === s.id && drag.id !== s.id ? (drag.drop.after ? 'drop-after' : 'drop-before') : '';
                 return (
-                  <SessionRow
+                  <div
                     key={s.id}
-                    s={s}
-                    index={i}
-                    active={!activeOnlyInSessionView && s.id === selectedId}
-                    onClick={() => onPick(s.id)}
-                    agents={agentsBySession.get(s.id)}
-                    agentsOpen={openAgents.has(s.id)}
-                    onToggleAgents={() => toggleAgents(s.id)}
-                  />
+                    className={`sdrag ${drag?.id === s.id ? 'dragging' : ''} ${drop}`}
+                    data-sid={s.id}
+                    data-gkey={g.key}
+                  >
+                    <SessionRow
+                      s={s}
+                      index={i}
+                      active={!activeOnlyInSessionView && s.id === selectedId}
+                      onClick={() => onPick(s.id)}
+                      agents={agentsBySession.get(s.id)}
+                      agentsOpen={openAgents.has(s.id)}
+                      onToggleAgents={() => toggleAgents(s.id)}
+                    />
+                  </div>
                 );
               })}
           </div>

@@ -5,6 +5,7 @@
 // - CC Hub の画面や端末で先に答えた / 承認待ちが変わったら、メッセージからボタンを外して結果を書く
 import type { Approval, ServerMessage, SessionInfo } from '@cc-hub/shared';
 import type { BotInteraction } from './bot';
+import { CHECKBOX_RE } from '../session/approval';
 
 const PREFIX = 'cchub:appr:';
 /** 選択肢が画面解析で揃うのを待つ時間(承認待ちになった直後は選択肢がまだ無いことがある) */
@@ -17,9 +18,13 @@ const ANSWERED_MS = 15_000;
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
-/** 承認待ちの中身の同一判定に使う */
+/**
+ * 承認待ちの中身の同一判定に使う(質問文と選択肢の番号)。
+ * 選択肢の文字は含めない: 質問の「Other(自由入力)」に打ち込むと、その選択肢の文字が 1 文字ごとに変わり、
+ * そのたびに別の承認とみなして Discord に投稿し直してしまうため(複数選択の ☐/☑ の切り替えも同じ)
+ */
 export function approvalSig(a: Approval): string {
-  return `${a.type}|${a.question}|${a.options.map((o) => `${o.n}.${o.label}`).join('|')}`;
+  return `${a.type}|${a.question}|${a.options.map((o) => o.n).join('|')}`;
 }
 
 /** ボタンにする選択肢(yn 形式は y / n) */
@@ -30,7 +35,7 @@ export function choices(a: Approval): { n: string; label: string }[] {
       { n: 'n', label: 'いいえ (n)' },
     ];
   }
-  return a.options.slice(0, MAX_BUTTONS).map((o) => ({ n: o.n, label: `${o.n}. ${o.label}` }));
+  return a.options.slice(0, MAX_BUTTONS).map((o) => ({ n: o.n, label: /^\d+$/.test(o.n) ? `${o.n}. ${o.label}` : o.n === 'submit' ? `✅ ${o.label}` : o.label }));
 }
 
 export function customId(sessionId: string, seq: number, n: string): string {
@@ -46,6 +51,7 @@ export function parseCustomId(s: string): { sessionId: string; seq: number; n: s
 /** ボタンの色: はい系 = 緑、いいえ系 = 赤、それ以外 = 灰 */
 function styleOf(label: string, n: string): number {
   const l = label.replace(/^\d+\.\s*/, '');
+  if (n === 'submit') return 1;
   if (n === 'n' || /^(no\b|いいえ|拒否|deny|reject|cancel)/i.test(l)) return 4;
   if (n === 'y' || /^(yes\b|はい|allow|許可|approve)/i.test(l)) return 3;
   return 2;
@@ -181,6 +187,17 @@ export class SessionApprovals {
       }
       if (!this.approve) return await ephemeral('CC Hub の準備ができていません。少し待ってからもう一度押してください。');
       const label = choices(s.approval).find((x) => x.n === c.n)?.label ?? c.n;
+      // 複数選択の質問のチェック: 切り替えるだけなので、ボタンは残して(チェックの印だけ先に書き換えて)続けて選べるようにする
+      const opt = s.approval.options.find((o) => o.n === c.n);
+      if (opt && CHECKBOX_RE.test(opt.label) && s.approval.options.some((o) => o.n === 'submit')) {
+        this.approve(c.sessionId, c.n);
+        const flipped: Approval = {
+          ...s.approval,
+          options: s.approval.options.map((o) => (o.n === c.n ? { ...o, label: o.label.replace(CHECKBOX_RE, (m) => (m === '[ ]' ? '[✔]' : '[ ]')) } : o)),
+        };
+        console.log(`[bot] ${i.userName} が Discord でチェックを切り替えました: ${s.name} → ${label}`);
+        return await this.d.respond(i, 7, { content: p.text, components: buttons(c.sessionId, p.seq, flipped) });
+      }
       this.approve(c.sessionId, c.n);
       this.posted.delete(c.sessionId);
       this.answered.set(c.sessionId, { sig: p.sig, at: Date.now() });

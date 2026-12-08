@@ -1260,6 +1260,7 @@ function ServerModal({ server, onClose }: { server: ServerInfo | null; onClose: 
 
 const MCP_TOOLS: { name: string; desc: string }[] = [
   { name: 'list_servers', desc: 'アップロード先のサーバーの一覧(名前・公開 URL・既定のフォルダ。パスワードは含みません)' },
+  { name: 'add_server', desc: '新しいアップロード先のサーバーを登録する(パスワードは受け取りません。あなたが設定 → サーバーで入力します)' },
   { name: 'request_deploy', desc: 'アップロードを申請する(承認キューに届き、あなたが承認するまで送りません)' },
   { name: 'get_deploy_status', desc: '申請したアップロードの状態・URL・エラーを見る' },
   { name: 'get_project_instructions', desc: 'プロジェクトの共通の指示を読む' },

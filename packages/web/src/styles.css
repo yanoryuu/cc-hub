@@ -1,6 +1,12 @@
 /* CC Hub — Apple Human Interface Guidelines に沿ったダーク外観(システムカラー・SF / ヒラギノ系フォント・44pt のタップ領域)
    部品の見た目の上書きは hig.css。読みやすさ優先: コントラストは WCAG AA 以上
    色を変えたら node packages/web/scripts/contrast.mjs でコントラスト比を確認する */
+/* iOS は横向きにすると文字を自動で大きくする。端末の文字幅がその大きさで測られて、縦に戻すと文字の間隔が空いたり
+   画面がずれたりするので、自動の拡大を止める */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
 :root {
   --bg: #0e0e10;
   --bg-term: #0b0b0d;
@@ -553,7 +559,8 @@ kbd {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 296px minmax(0, 1fr) 340px;
+  grid-template-columns: var(--side-w, 296px) minmax(0, 1fr) var(--right-w, 340px);
+  position: relative;
 }
 .sidebar {
   display: flex;
@@ -2435,7 +2442,7 @@ kbd {
 
 /* デスクトップ: リポジトリ表示中は右パネルなし */
 .desk-body.wide {
-  grid-template-columns: 296px minmax(0, 1fr);
+  grid-template-columns: var(--side-w, 296px) minmax(0, 1fr);
 }
 .repo-scroll {
   flex: 1;
@@ -6227,6 +6234,54 @@ th[aria-sort='descending'] .th-arrow {
 .folder-input input {
   flex: 1;
 }
+/* 新しいフォルダを作る(新規セッションのフォルダ / フォルダブラウザ) */
+.nf-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px 0;
+}
+.nf-made {
+  overflow-wrap: anywhere;
+}
+.nf-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2, transparent);
+}
+.nf-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nf-label {
+  font-size: 12px;
+  color: var(--dim);
+}
+.nf-name,
+.fb-mkdir {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.nf-name input,
+.fb-mkdir input {
+  flex: 1;
+  min-width: 0;
+}
+.nf-preview {
+  overflow-wrap: anywhere;
+}
+.fb-mk {
+  margin-left: auto;
+  flex-shrink: 0;
+}
 .fb-backdrop {
   z-index: 70;
 }
@@ -8571,6 +8626,28 @@ th[aria-sort='descending'] .th-arrow {
   right: auto;
   left: 0;
 }
+/* ボタンが多くても画面の幅を超えない: ボタンの列だけを横にスクロールする(ページ全体が横に広がらないように)。
+   メニュー(launch-dd)はスクロールの外に置くので、開いた一覧が切れない */
+.m-launchers .launch-bar {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.m-launchers .launch-inline {
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 4px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.m-launchers .launch-inline::-webkit-scrollbar {
+  display: none;
+}
+.m-launchers .launch-inline .launch-btn {
+  flex: none;
+  max-width: 60vw;
+}
 
 /* 管理欄(セッション詳細) */
 .launch-sec .hint {
@@ -9181,3 +9258,52 @@ th[aria-sort='descending'] .th-arrow {
   color: var(--fg);
   background: var(--accent-bg);
 }
+
+/* セッション一覧の並べ替え(ドラッグ / タッチは長押し) */
+.sdrag {
+  position: relative;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+.slist.reordering {
+  cursor: grabbing;
+}
+.slist.reordering .srow {
+  cursor: grabbing;
+}
+.sdrag.dragging {
+  opacity: 0.45;
+}
+.sdrag.drop-before::before,
+.sdrag.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 2;
+}
+.sdrag.drop-before::before {
+  top: -1px;
+}
+.sdrag.drop-after::after {
+  bottom: -1px;
+}
+
+/* 新規セッション: 最初の指示に付けるファイル */
+.ns-attach-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ns-attach-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; }
+.ns-attach-chip .icon-btn { padding: 0 4px; min-width: 0; height: auto; line-height: 1; }
+
+/* デスクトップ: 左右パネルの幅を変えるつまみ(境目の上に重ねる) */
+.panel-handle { position: absolute; top: 0; bottom: 0; width: 8px; z-index: 5; cursor: col-resize; touch-action: none; }
+.panel-handle.side { left: calc(var(--side-w, 296px) - 4px); }
+.panel-handle.right { right: calc(var(--right-w, 340px) - 4px); }
+.panel-handle::after { content: ''; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background 0.12s; }
+.panel-handle:hover::after, .panel-handle.dragging::after, .panel-handle:focus-visible::after { background: var(--accent); }
+.panel-handle:focus-visible { outline: none; }
+body.panel-resizing { cursor: col-resize; user-select: none; }
+body.panel-resizing iframe, body.panel-resizing .xterm { pointer-events: none; }

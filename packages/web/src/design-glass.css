@@ -100,6 +100,12 @@ html[data-design='glass'] .desk-body {
   gap: 8px;
   padding: 0 8px 8px;
 }
+html[data-design='glass'] .panel-handle.side {
+  left: calc(var(--side-w, 296px) + 8px);
+}
+html[data-design='glass'] .panel-handle.right {
+  right: calc(var(--right-w, 340px) + 8px);
+}
 html[data-design='glass'] .sidebar,
 html[data-design='glass'] .center,
 html[data-design='glass'] .rightpanel {

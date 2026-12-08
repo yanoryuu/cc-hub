@@ -46,15 +46,18 @@ export function ApprovalButtons({ session }: { session: SessionInfo }) {
         ) : (
           a.options.map((opt, i) => {
             const v = optionValue(opt, i);
+            // 複数選択の質問の送信行(Submit / Next)
+            const submit = opt.n === 'submit';
             return (
               <button
                 key={`${i}-${opt.n}`}
-                className={`btn ${optionTone(opt.label)} ${opt.selected ? 'selected' : ''}`}
+                className={`btn ${submit ? 'primary appr-submit' : optionTone(opt.label)} ${opt.selected ? 'selected' : ''}`}
                 disabled={busy !== null}
                 onClick={() => send(v)}
+                title={submit ? 'チェックした選択肢で回答を送ります' : undefined}
               >
-                {opt.n ? <span className="opt-n">{opt.n}</span> : null}
-                <span className="opt-label">{opt.label}</span>
+                {opt.n && /^\d+$/.test(opt.n) ? <span className="opt-n">{opt.n}</span> : null}
+                <span className="opt-label">{submit ? `${opt.label === 'Next' ? '次へ' : '回答を送る'} (${opt.label})` : opt.label}</span>
               </button>
             );
           })
