@@ -356,7 +356,7 @@ test('Bot: 設定(トークンは暗号化 / 形式チェック / 削除 / ト�
   const s1 = await mergeUpdate(defaultSettings(), { bot: { enabled: true, token: `Bot ${token}`, allowedUserIds: '123456789012345678, abc' } }, enc);
   assert.equal(s1.bot.tokenEnc, `enc:${token}`);
   assert.deepEqual(s1.bot.allowedUserIds, ['123456789012345678']);
-  assert.deepEqual(toPublic(s1).bot, { enabled: true, allowedUserIds: ['123456789012345678'], hasToken: true, approvalChannelId: '' });
+  assert.deepEqual(toPublic(s1).bot, { enabled: true, allowedUserIds: ['123456789012345678'], hasToken: true, approvalChannelId: '', diaryChannelId: '' });
   assert.ok(!JSON.stringify(toPublic(s1)).includes(token));
   // token を送らなければ据え置き
   const s2 = await mergeUpdate(s1, { bot: { enabled: false } }, enc);
@@ -479,6 +479,12 @@ test('承認ボタン: チャンネル ID の設定', async () => {
   assert.equal(toPublic(s1).bot?.approvalChannelId, '123456789012345678');
   assert.equal((await mergeUpdate(s1, { bot: { approvalChannelId: 'abc' } }, enc)).bot.approvalChannelId, '');
   assert.equal((await mergeUpdate(s1, { bot: { enabled: false } }, enc)).bot.approvalChannelId, '123456789012345678');
+  // 日記用チャンネル: 数字だけ。指定しなければ据え置き
+  const s2 = await mergeUpdate(s1, { bot: { diaryChannelId: '223456789012345678' } }, enc);
+  assert.equal(s2.bot.diaryChannelId, '223456789012345678');
+  assert.equal(toPublic(s2).bot?.diaryChannelId, '223456789012345678');
+  assert.equal((await mergeUpdate(s2, { bot: { approvalChannelId: '' } }, enc)).bot.diaryChannelId, '223456789012345678');
+  assert.equal((await mergeUpdate(s2, { bot: { diaryChannelId: 'x' } }, enc)).bot.diaryChannelId, '');
 });
 
 // ------------------------------------------------------------ /status と再起動の予約
@@ -573,6 +579,47 @@ test('artifact: 既存の Discord 送信先に種類を足し、本文は長め�
   assert.equal(p.embeds[0].url, url);
   assert.equal(p.embeds[0].description.length, 1000);
   assert.equal(topicOf({ kind: 'done', sessionId: 's', title: 't', body: '', ts: 1 }, { topic: 'artifact' }), 'artifact');
+});
+
+test('NotifyService.postDiary: 日記用チャンネルにだけ Bot で投稿する', async () => {
+  const kv = new Map<string, unknown>();
+  const store = { getSetting: (k: string) => kv.get(k) ?? null, setSetting: (k: string, v: unknown) => kv.set(k, v) } as any;
+  const posted: { ch: string; body: any }[] = [];
+  let connected = false;
+  const fakeBot = {
+    start: () => undefined,
+    stop: () => undefined,
+    connected: () => connected,
+    status: () => ({ state: connected ? 'connected' : 'off', user: null, error: null }),
+    post: async (ch: string, body: any) => {
+      posted.push({ ch, body });
+      return 'msg1';
+    },
+    onInteraction: null,
+  } as any;
+  const svc = new NotifyService({
+    store,
+    secrets: { protect: async (p) => `enc:${p}`, unprotect: async (b) => b.slice(4) },
+    session: () => undefined,
+    desktopClients: () => 0,
+    toaster: async () => undefined,
+    makeBot: () => fakeBot,
+  });
+  try {
+    const input = { title: '2026-12-10 の作業日記', text: '- 10:00〜11:00 作業', url: 'https://www.notion.so/x' };
+    await assert.rejects(svc.postDiary(input), /チャンネルが設定されていません/);
+    await svc.putSettings({ bot: { enabled: true, token: 'a'.repeat(24) + '.' + 'b'.repeat(6) + '.' + 'c'.repeat(27), diaryChannelId: '323456789012345678' } });
+    await assert.rejects(svc.postDiary(input), /接続されていません/);
+    connected = true;
+    assert.deepEqual(await svc.postDiary(input), { messageId: 'msg1' });
+    assert.equal(posted[0].ch, '323456789012345678');
+    assert.equal(posted[0].body.embeds[0].title, input.title);
+    assert.equal(posted[0].body.embeds[0].url, input.url);
+    await svc.postDiary({ title: 't', text: 'x', url: 'javascript:alert(1)' });
+    assert.equal(posted[1].body.embeds[0].url, undefined);
+  } finally {
+    svc.stop();
+  }
 });
 
 void Promise.all(pending).then(() => console.log(`\nnotify: ${passed} passed`));

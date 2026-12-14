@@ -7,12 +7,15 @@
 //   GET  /api/integration/sessions/:id/last-message state:read     最後のアシスタント発言の全文
 //   GET  /api/integration/events                    state:read     status の変化(SSE)
 //   POST /api/integration/sessions                  sessions:start セッションを起動(登録済みのプロジェクトのみ・回数制限あり)
+//   DELETE /api/integration/sessions/:id           sessions:start 同じトークンで起動したセッションを止めて、作業ツリーを解放して、一覧から消す
+//   POST /api/integration/diary                     sessions:start 作業日記を Bot で日記用チャンネルに投稿({title, text, url?}。送り先は CC Hub の設定で決まる)
 import path from 'node:path';
 import type http from 'node:http';
 import { SESSION_MODELS, type FolderProject, type HistoryMessage, type ModePreset, type RepoInfo, type SessionInfo, type StartSessionRequest } from '@cc-hub/shared';
 import { HttpError, json, readBody } from '../util';
 import { type IntegrationEvents, toIntegrationSession } from './events';
 import type { IntegrationScope, IntegrationTokenInfo, IntegrationTokens } from './tokens';
+import type { IntegrationOwners } from './owners';
 
 export const INTEGRATION_START_MAX = 5;
 export const INTEGRATION_START_WINDOW_MS = 10 * 60_000;
@@ -30,6 +33,74 @@ export interface IntegrationDeps {
   start: (req: StartSessionRequest) => SessionInfo;
   /** その セッションの transcript の直近のメッセージ(時系列順) */
   messages: (id: string) => HistoryMessage[];
+  /** 作業日記を Discord の日記用チャンネルに投稿する(Bot) */
+  postDiary?: (input: { title: string; text: string; url?: string }) => Promise<{ messageId: string }>;
+  /** 連携で起動したセッションの持ち主の記録(DELETE で使う) */
+  owners?: IntegrationOwners;
+  /** セッションを消すための操作(DELETE で使う) */
+  removal?: IntegrationRemovalDeps;
+}
+
+export interface IntegrationRemovalDeps {
+  isRunning: (id: string) => boolean;
+  /** 動いているセッションを止める(止まるのは非同期) */
+  stop: (id: string) => void;
+  /** このセッションが持っている作業ツリーの変更状況(作業ツリーを持っていなければ null。調べられなければ git: null) */
+  worktree: (id: string) => Promise<{ git: { changed: number; ahead: number } | null } | null>;
+  /** 作業ツリーをブランチごと捨ててプールに戻す */
+  release: (id: string) => Promise<unknown>;
+  /** 一覧から消す */
+  remove: (id: string) => void;
+}
+
+export const INTEGRATION_STOP_WAIT_MS = 15_000;
+
+/** DELETE /api/integration/sessions/:id の本体 */
+export async function removeSession(d: IntegrationDeps, t: IntegrationTokenInfo, id: string, waitMs = INTEGRATION_STOP_WAIT_MS): Promise<void> {
+  if (!d.owners || !d.removal) throw new HttpError(501, 'セッションの削除に対応していません');
+  const r = d.removal;
+  const s = d.session(id);
+  if (!s) {
+    d.owners.forget(id);
+    throw new HttpError(404, 'セッションが見つかりません');
+  }
+  if (d.owners.ownerOf(id) !== t.id) throw new HttpError(403, 'このトークンで起動したセッションではありません');
+  if (r.isRunning(id)) {
+    r.stop(id);
+    const until = Date.now() + waitMs;
+    while (r.isRunning(id) && Date.now() < until) await new Promise((ok) => setTimeout(ok, 100));
+    if (r.isRunning(id)) throw new HttpError(409, 'セッションが止まりませんでした。少し待ってからやり直してください');
+  }
+  const wt = await r.worktree(id);
+  if (wt) {
+    if (!wt.git) throw new HttpError(409, '作業ツリーの変更状況を確かめられないので、解放しませんでした');
+    if (wt.git.changed > 0) throw new HttpError(409, `作業ツリーに未コミットの変更(${wt.git.changed} ファイル)があるので、解放しませんでした`);
+    if (wt.git.ahead > 0) throw new HttpError(409, `main より進んだコミット(${wt.git.ahead} 件)があるので、解放しませんでした`);
+    await r.release(id);
+  }
+  r.remove(id);
+  d.owners.forget(id);
+}
+
+export const DIARY_TEXT_MAX = 4000;
+export const DIARY_POST_MAX = 10;
+export const DIARY_POST_WINDOW_MS = 60 * 60_000;
+const diaryLog = new Map<string, number[]>();
+export function resetIntegrationDiaryLog(): void {
+  diaryLog.clear();
+}
+
+/** 日記の投稿の中身を検証する */
+export function parseDiary(body: unknown): { title: string; text: string; url?: string } {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const title = typeof b.title === 'string' ? b.title.trim() : '';
+  const text = typeof b.text === 'string' ? b.text.trim() : '';
+  if (!title || title.length > 200) throw new HttpError(400, 'title(200 文字まで)を入れてください');
+  if (!text || text.length > DIARY_TEXT_MAX) throw new HttpError(400, `text(${DIARY_TEXT_MAX} 文字まで)を入れてください`);
+  if (b.url !== undefined && b.url !== null && b.url !== '' && (typeof b.url !== 'string' || !/^https:\/\/\S+$/.test(b.url) || b.url.length > 2000)) {
+    throw new HttpError(400, 'url は https:// で始まる URL にしてください');
+  }
+  return { title, text, ...(typeof b.url === 'string' && b.url ? { url: b.url } : {}) };
 }
 
 const startLog = new Map<string, number[]>();
@@ -147,7 +218,23 @@ export async function handleIntegration(d: IntegrationDeps, req: http.IncomingMe
   if (p === '/api/integration/sessions' && method === 'POST') {
     need(t, 'sessions:start');
     const s = startSession(d, t, await readBody(req));
+    d.owners?.record(s.id, t.id);
     json(res, 200, { ok: true, session: toIntegrationSession(s) });
+    return true;
+  }
+
+  if (p === '/api/integration/diary' && method === 'POST') {
+    // セッションを起動できるトークンなら投稿もできる(送り先は CC Hub の設定で決まったチャンネルだけ)
+    need(t, 'sessions:start');
+    if (!d.postDiary) throw new HttpError(501, '日記の投稿に対応していません');
+    const input = parseDiary(await readBody(req));
+    const now = Date.now();
+    const log = (diaryLog.get(t.id) ?? []).filter((x) => now - x < DIARY_POST_WINDOW_MS);
+    if (log.length >= DIARY_POST_MAX) throw new HttpError(429, `日記の投稿が多すぎます(1 時間に ${DIARY_POST_MAX} 回まで)`);
+    const r = await d.postDiary(input);
+    log.push(now);
+    diaryLog.set(t.id, log);
+    json(res, 200, { ok: true, messageId: r.messageId });
     return true;
   }
 
@@ -158,6 +245,12 @@ export async function handleIntegration(d: IntegrationDeps, req: http.IncomingMe
   }
 
   const m = /^\/api\/integration\/sessions\/([^/]+)(\/last-message)?$/.exec(p);
+  if (m && !m[2] && method === 'DELETE') {
+    need(t, 'sessions:start');
+    await removeSession(d, t, decodeURIComponent(m[1]));
+    json(res, 200, { ok: true });
+    return true;
+  }
   if (m && method === 'GET') {
     need(t, 'state:read');
     const id = decodeURIComponent(m[1]);

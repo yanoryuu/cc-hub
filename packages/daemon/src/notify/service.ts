@@ -12,7 +12,7 @@ import type { Store } from '../store/db';
 import type { SecretBox } from '../dpapi';
 import { HttpError } from '../util';
 import type { NotifyMeta } from './emit';
-import { DiscordSender, buildPayload, type SendResult } from './discord';
+import { DiscordSender, buildPayload, redact, type SendResult } from './discord';
 import { DiscordBot, splitMessage, type BotInteraction, type BotReply } from './bot';
 import { DeployApprovals, type DeployActions } from './approvals';
 import { SessionApprovals } from './session-approvals';
@@ -144,6 +144,30 @@ export class NotifyService {
       await this.bot.respond(i, 4, { content: splitMessage(this.statusText?.() ?? '準備中です')[0] });
     } catch (e) {
       console.warn(`[bot] /status に答えられません: ${(e as Error).message}`);
+    }
+  }
+
+  // ================================================================ 作業日記(外部連携から)
+  /**
+   * 作業日記を Bot で日記用チャンネルに投稿する(POST /api/integration/diary)。
+   * 送り先は設定の diaryChannelId だけ(呼び出し側はチャンネルを選べない)。投稿できなければ HttpError
+   */
+  async postDiary(input: { title: string; text: string; url?: string }): Promise<{ messageId: string }> {
+    const b = this.settings.bot;
+    if (!b.diaryChannelId) throw new HttpError(409, '日記を送るチャンネルが設定されていません(CC Hub の設定 → Discord への返信(Bot)→ 日記を送るチャンネル ID)');
+    if (!b.enabled || !this.bot.connected()) throw new HttpError(409, 'Discord Bot が接続されていません(CC Hub の設定で Bot をオンにしてください)');
+    const embed: Record<string, unknown> = {
+      title: redact(input.title).slice(0, 256),
+      description: redact(input.text).slice(0, 4000),
+      color: 0x0ea5e9,
+      timestamp: new Date().toISOString(),
+      footer: { text: 'CC Hub' },
+    };
+    if (input.url && /^https:\/\/\S+$/.test(input.url) && input.url.length <= 2000) embed.url = input.url;
+    try {
+      return { messageId: await this.bot.post(b.diaryChannelId, { embeds: [embed] }) };
+    } catch (e) {
+      throw new HttpError(502, `Discord に投稿できませんでした: ${(e as Error).message.slice(0, 200)}`);
     }
   }
 

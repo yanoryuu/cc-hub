@@ -792,6 +792,8 @@ export interface DiscordBotSettings {
   hasToken: boolean;
   /** アップロード / Firebase デプロイの承認ボタンを Bot が投稿するチャンネルの ID('' = 出さない) */
   approvalChannelId: string;
+  /** 外部連携(PAIR など)から届く作業日記を Bot が投稿するチャンネルの ID('' = 投稿しない。POST /api/integration/diary) */
+  diaryChannelId: string;
   /** 接続状態(読み取り専用) */
   status?: DiscordBotStatus;
 }

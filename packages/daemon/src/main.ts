@@ -36,6 +36,8 @@ import { createRunner } from './firebase/cli';
 import { FirebaseInfoService } from './firebase/info';
 import { IntegrationTokens } from './integration/tokens';
 import { IntegrationEvents } from './integration/events';
+import { IntegrationOwners } from './integration/owners';
+import { computeGitStat } from './repo/gitstat';
 
 const VERSION = '0.2.9';
 
@@ -155,6 +157,21 @@ function main(): void {
       modes: () => sessions.modes.list(),
       start: (req) => (req.repoId ? repos.startSession(req) : sessions.start(req)),
       messages: (id) => sessions.messages(id),
+      postDiary: (input) => notify.postDiary(input),
+      owners: new IntegrationOwners(dir),
+      removal: {
+        isRunning: (id) => sessions.isRunning(id),
+        stop: (id) => sessions.control(id, 'stop'),
+        worktree: async (id) => {
+          const w = repos.list().worktrees.find((x) => x.sessionId === id && x.state === 'assigned');
+          if (!w) return null;
+          const repo = repos.all()[w.repoId];
+          const git = repo ? await computeGitStat(w.path, repo.defaultBranch, w.branch).catch(() => null) : null;
+          return { git };
+        },
+        release: (id) => repos.release(id, 'discard'),
+        remove: (id) => sessions.control(id, 'remove'),
+      },
     },
     sessions,
     shells,

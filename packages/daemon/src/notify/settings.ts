@@ -18,6 +18,8 @@ export interface StoredBotSettings {
   tokenEnc: string;
   /** アップロードの承認ボタンを出すチャンネル ID('' = 出さない) */
   approvalChannelId: string;
+  /** 作業日記を投稿するチャンネル ID('' = 投稿しない) */
+  diaryChannelId: string;
 }
 
 export interface StoredNotifySettings extends Omit<NotifySettings, 'discord' | 'bot'> {
@@ -46,6 +48,7 @@ function loadBot(raw: unknown): StoredBotSettings {
     allowedUserIds: userIds(b.allowedUserIds),
     tokenEnc: typeof b.tokenEnc === 'string' ? b.tokenEnc : '',
     approvalChannelId: channelId(b.approvalChannelId),
+    diaryChannelId: channelId(b.diaryChannelId),
   };
 }
 
@@ -64,6 +67,7 @@ async function mergeBot(cur: StoredBotSettings, b: any, protect: (plain: string)
     enabled: b.enabled == null ? cur.enabled : b.enabled === true,
     allowedUserIds: b.allowedUserIds == null ? cur.allowedUserIds : userIds(b.allowedUserIds),
     approvalChannelId: b.approvalChannelId == null ? cur.approvalChannelId : channelId(b.approvalChannelId),
+    diaryChannelId: b.diaryChannelId == null ? cur.diaryChannelId : channelId(b.diaryChannelId),
     tokenEnc,
   };
   if (next.enabled && !next.tokenEnc) throw new HttpError(400, 'Bot を有効にするにはトークンを入力してください');
@@ -80,7 +84,7 @@ export function defaultSettings(): StoredNotifySettings {
     windows: { enabled: true, topics: [...DEFAULT_WINDOWS_TOPICS], suppressWhenViewing: true },
     discord: [],
     throttleSeconds: 30,
-    bot: { enabled: false, allowedUserIds: [], tokenEnc: '', approvalChannelId: '' },
+    bot: { enabled: false, allowedUserIds: [], tokenEnc: '', approvalChannelId: '', diaryChannelId: '' },
     topicsRev: TOPICS_REV,
   };
 }
@@ -138,7 +142,7 @@ export function toPublic(s: StoredNotifySettings): NotifySettings {
     windows: { ...s.windows, topics: [...s.windows.topics] },
     discord: s.discord.map(({ webhookEnc: _e, ...t }) => ({ ...t, repoIds: [...t.repoIds], topics: [...t.topics] })),
     throttleSeconds: s.throttleSeconds,
-    bot: { enabled: s.bot.enabled, allowedUserIds: [...s.bot.allowedUserIds], hasToken: !!s.bot.tokenEnc, approvalChannelId: s.bot.approvalChannelId },
+    bot: { enabled: s.bot.enabled, allowedUserIds: [...s.bot.allowedUserIds], hasToken: !!s.bot.tokenEnc, approvalChannelId: s.bot.approvalChannelId, diaryChannelId: s.bot.diaryChannelId },
   };
 }
 

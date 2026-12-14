@@ -515,7 +515,7 @@ function NotifySection({ mobile }: { mobile: boolean }) {
       </section>
 
       <BotCard
-        bot={saved.bot ?? { enabled: false, allowedUserIds: [], hasToken: false, approvalChannelId: '' }}
+        bot={saved.bot ?? { enabled: false, allowedUserIds: [], hasToken: false, approvalChannelId: '', diaryChannelId: '' }}
         save={async (bot) => {
           const s = await put({ ...saved, bot });
           setDraft((d) => (d ? { ...d, bot: s.bot } : d));
@@ -595,16 +595,20 @@ function BotCard({
     return () => clearTimeout(t);
   }, [st.state, bot, reload]);
   const [approvalCh, setApprovalCh] = useState(bot.approvalChannelId ?? '');
+  const [diaryCh, setDiaryCh] = useState(bot.diaryChannelId ?? '');
   const idList = ids.split(/[\s,、]+/).map((x) => x.trim()).filter(Boolean);
   const badIds = idList.filter((x) => !/^\d{15,25}$/.test(x));
   const ch = approvalCh.trim();
   const badCh = !!ch && !/^\d{15,25}$/.test(ch);
-  const dirty = !!token.trim() || idList.join(',') !== bot.allowedUserIds.join(',') || ch !== (bot.approvalChannelId ?? '');
+  const dch = diaryCh.trim();
+  const badDiaryCh = !!dch && !/^\d{15,25}$/.test(dch);
+  const dirty =
+    !!token.trim() || idList.join(',') !== bot.allowedUserIds.join(',') || ch !== (bot.approvalChannelId ?? '') || dch !== (bot.diaryChannelId ?? '');
   const run = async (patch: Partial<DiscordBotSettings> & { token?: string; clearToken?: boolean }, done: string) => {
     setBusy(true);
     setMsg(null);
     try {
-      await save({ ...bot, allowedUserIds: idList, approvalChannelId: ch, ...(token.trim() ? { token: token.trim() } : {}), ...patch });
+      await save({ ...bot, allowedUserIds: idList, approvalChannelId: ch, diaryChannelId: dch, ...(token.trim() ? { token: token.trim() } : {}), ...patch });
       setToken('');
       setMsg({ ok: true, text: done });
     } catch (e) {
@@ -674,6 +678,15 @@ function BotCard({
           </span>
         )}
       </label>
+      <label className="field">
+        <span>日記を送るチャンネル ID(空 = 送らない)</span>
+        <input className="mono" value={diaryCh} onChange={(e) => setDiaryCh(e.target.value)} placeholder="例: 123456789012345678" />
+        {badDiaryCh ? (
+          <span className="warn-text small">チャンネル ID は数字です</span>
+        ) : (
+          <span className="hint">外部連携(PAIR など)が毎朝まとめる作業日記を、Bot がこのチャンネルに投稿します(Bot にチャンネルの表示・メッセージの送信・埋め込みリンクの権限が必要)。</span>
+        )}
+      </label>
       <div className="set-actions">
         {bot.hasToken && (
           <button className="btn sm danger" disabled={busy} onClick={() => void run({ enabled: false, clearToken: true }, 'トークンを削除しました')}>
@@ -697,7 +710,7 @@ function BotCard({
           承認ボタンのテスト送信
         </button>
         <span className="spacer" />
-        <button className="btn primary sm" disabled={!dirty || busy || badIds.length > 0 || badCh} onClick={() => void run({}, '保存しました')}>
+        <button className="btn primary sm" disabled={!dirty || busy || badIds.length > 0 || badCh || badDiaryCh} onClick={() => void run({}, '保存しました')}>
           {busy ? '保存中…' : '保存'}
         </button>
       </div>

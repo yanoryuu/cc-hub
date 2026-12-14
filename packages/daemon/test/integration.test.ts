@@ -10,7 +10,8 @@ import type { HistoryMessage, SessionInfo, StartSessionRequest } from '@cc-hub/s
 import { bus } from '../src/bus';
 import { IntegrationTokens } from '../src/integration/tokens';
 import { IntegrationEvents, type WebhookPost } from '../src/integration/events';
-import { INTEGRATION_START_MAX, handleIntegration, lastAssistantText, resetIntegrationStartLog, type IntegrationDeps } from '../src/integration/api';
+import { IntegrationOwners } from '../src/integration/owners';
+import { DIARY_POST_MAX, INTEGRATION_START_MAX, handleIntegration, lastAssistantText, parseDiary, resetIntegrationDiaryLog, resetIntegrationStartLog, type IntegrationDeps } from '../src/integration/api';
 import { HttpError } from '../src/util';
 
 let passed = 0;
@@ -44,12 +45,17 @@ async function main(): Promise<void> {
   const sessions: Record<string, SessionInfo> = { a: sess('a', 'idle') };
   const events = new IntegrationEvents(tokens, Object.values(sessions), fakePost);
   const started: StartSessionRequest[] = [];
+  const diaries: { title: string; text: string; url?: string }[] = [];
   const msgs: HistoryMessage[] = [
     { role: 'user', text: '直して', ts: 1 },
     { role: 'assistant', text: '直しました。', ts: 2 },
     { role: 'tool', text: 'Edit', ts: 3 },
     { role: 'assistant', text: '詳細はこちら', ts: 4 },
   ];
+  // セッションの削除(DELETE)用の偽物
+  const running = new Set<string>();
+  const wtGit = new Map<string, { changed: number; ahead: number } | null>();
+  const removalLog: string[] = [];
   const deps: IntegrationDeps = {
     tokens,
     events,
@@ -65,6 +71,28 @@ async function main(): Promise<void> {
       return s;
     },
     messages: () => msgs,
+    postDiary: async (input) => {
+      diaries.push(input);
+      return { messageId: `m${diaries.length}` };
+    },
+    owners: new IntegrationOwners(dir),
+    removal: {
+      isRunning: (id) => running.has(id),
+      stop: (id) => {
+        removalLog.push(`stop ${id}`);
+        // 「止まらない」セッション以外は少し後に止まる
+        if (id !== 'stuck') setTimeout(() => running.delete(id), 50);
+      },
+      worktree: async (id) => (wtGit.has(id) ? { git: wtGit.get(id) ?? null } : null),
+      release: async (id) => {
+        removalLog.push(`release ${id}`);
+        wtGit.delete(id);
+      },
+      remove: (id) => {
+        removalLog.push(`remove ${id}`);
+        delete sessions[id];
+      },
+    },
   };
   const srv = http.createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
@@ -210,6 +238,70 @@ async function main(): Promise<void> {
       const sig = crypto.createHmac('sha256', webhookSecret!).update(posts[0].body).digest('hex');
       assert.equal(posts[0].headers['X-CC-Hub-Signature-256'], `sha256=${sig}`);
       assert.equal(JSON.parse(posts[0].body).session.status, 'awaiting_input');
+    });
+
+    await test('日記の投稿: 検証・権限・回数制限', async () => {
+      assert.throws(() => parseDiary({ title: '', text: 'x' }), /title/);
+      assert.throws(() => parseDiary({ title: 't', text: '' }), /text/);
+      assert.throws(() => parseDiary({ title: 't', text: 'x', url: 'javascript:alert(1)' }), /url/);
+      assert.deepEqual(parseDiary({ title: ' t ', text: ' x ', url: '' }), { title: 't', text: 'x' });
+      resetIntegrationDiaryLog();
+      const body = { title: '2026-12-10 の作業日記', text: '- 10:00〜11:00 ES の添削', url: 'https://www.notion.so/abc' };
+      assert.equal((await call('/api/integration/diary', readOnly, { method: 'POST', body })).status, 403);
+      const r = await call('/api/integration/diary', full, { method: 'POST', body });
+      assert.equal(r.status, 200);
+      assert.equal(diaries.length, 1);
+      assert.deepEqual(diaries[0], body);
+      for (let i = 1; i < DIARY_POST_MAX; i++) assert.equal((await call('/api/integration/diary', full, { method: 'POST', body })).status, 200);
+      assert.equal((await call('/api/integration/diary', full, { method: 'POST', body })).status, 429);
+      resetIntegrationDiaryLog();
+    });
+
+    await test('削除: 同じトークンで起動したものだけ、止めて・作業ツリーを捨てて・一覧から消す', async () => {
+      resetIntegrationStartLog();
+      const other = tokens.create({ name: '別の Bot', scopes: ['sessions:start', 'state:read'] }).token;
+      const startOne = async (tok: string) => (await call('/api/integration/sessions', tok, { body: { project: 'cc-hub', instruction: '質問に答えて' } })).body.session.id as string;
+      // 動いていて、作業ツリーがきれいなもの → stop → release → remove
+      const a = await startOne(full);
+      running.add(a);
+      wtGit.set(a, { changed: 0, ahead: 0 });
+      assert.equal((await call(`/api/integration/sessions/${a}`, other, { method: 'DELETE' })).status, 403);
+      assert.equal((await call(`/api/integration/sessions/${a}`, startOnly, { method: 'DELETE' })).status, 403);
+      assert.equal((await call('/api/integration/sessions/a', full, { method: 'DELETE' })).status, 403, 'CC Hub で起動したセッションは消せない');
+      const r = await call(`/api/integration/sessions/${a}`, full, { method: 'DELETE' });
+      assert.equal(r.status, 200);
+      assert.deepEqual(r.body, { ok: true });
+      assert.deepEqual(removalLog, [`stop ${a}`, `release ${a}`, `remove ${a}`]);
+      assert.ok(!sessions[a]);
+      // 消し済みは 404(冪等)
+      assert.equal((await call(`/api/integration/sessions/${a}`, full, { method: 'DELETE' })).status, 404);
+      // 作業ツリーを持たない(フォルダの)セッションは消すだけ
+      removalLog.length = 0;
+      const b = await startOne(full);
+      assert.equal((await call(`/api/integration/sessions/${b}`, full, { method: 'DELETE' })).status, 200);
+      assert.deepEqual(removalLog, [`remove ${b}`]);
+      // 未コミットの変更 / main より進んだコミット / 状況が分からない → 409 で残す
+      for (const g of [{ changed: 2, ahead: 0 }, { changed: 0, ahead: 1 }, null]) {
+        removalLog.length = 0;
+        const c = await startOne(other);
+        wtGit.set(c, g);
+        const x = await call(`/api/integration/sessions/${c}`, other, { method: 'DELETE' });
+        assert.equal(x.status, 409, JSON.stringify(g));
+        assert.ok(sessions[c]);
+        assert.deepEqual(removalLog, []);
+      }
+      // 止まらないときは 409
+      resetIntegrationStartLog();
+      sessions.stuck = sess('stuck', 'busy');
+      running.add('stuck');
+      deps.owners!.record('stuck', tokens.list().find((t) => t.name === 'ジャービス')!.id);
+      // 待ち時間を短くして確かめる
+      const { removeSession } = await import('../src/integration/api');
+      await assert.rejects(removeSession(deps, tokens.list().find((t) => t.name === 'ジャービス')!, 'stuck', 200), /止まりませんでした/);
+      assert.ok(sessions.stuck);
+      // 持ち主の記録は作り直しても残る
+      assert.ok(new IntegrationOwners(dir).ownerOf('stuck'));
+      running.clear();
     });
 
     await test('無効化したトークンは 401', async () => {
