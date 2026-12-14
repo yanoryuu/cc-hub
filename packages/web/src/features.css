@@ -871,6 +871,7 @@ body:has(.slist.popping) {
   border-radius: 4px;
   font-size: 11px;
   opacity: 0.8;
+}
 
 /* ---- 360 度の映像のプレビュー(MCP の preview_360 / メディアの「360°」) ---- */
 .p360-bar {
