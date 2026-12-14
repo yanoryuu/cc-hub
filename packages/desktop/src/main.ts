@@ -32,11 +32,15 @@ const WATCH_MS = 30_000;
 const APP_ID = 'com.yanoryuu.cchub';
 // 開発版は前からの userData(%APPDATA%\@cc-hub\desktop)を使う。package.json の productName(CC Hub)に任せると、
 // 画面の保存内容(localStorage など)が新しいフォルダに移って消えたように見え、インストール版と二重起動の判定もぶつかる
-if (!app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), '@cc-hub', 'desktop'));
+// 検証用(CC_HUB_DATA_DIR を指定)の起動は、そのデータフォルダの中を使う(普段使いのアプリと画面の保存内容・二重起動の判定を分ける)
+if (isolated) app.setPath('userData', path.join(dataDir, 'desktop-userdata'));
+else if (!app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), '@cc-hub', 'desktop'));
 const logPath = path.join(dataDir, 'daemon.log');
 const boundsPath = path.join(dataDir, 'desktop-window.json');
 
 let win: BrowserWindow | null = null;
+/** 別ウィンドウに出したセッション(セッションの id → ウィンドウ)。閉じると親のウィンドウに戻す */
+const popouts = new Map<string, BrowserWindow>();
 let tray: Tray | null = null;
 let quitting = false;
 let ws: WebSocket | null = null;
@@ -290,27 +294,111 @@ function createWindow(): void {
   if (b.max) win.maximize();
   win.once('ready-to-show', () => { if (!startHidden) win?.show(); });
   // 前面かどうかをデーモンに知らせる(表示中のセッションの通知を Discord などにも出さないため。セッションは画面側が送る)
-  win.on('focus', () => reportFocus(true));
-  win.on('blur', () => reportFocus(false));
-  win.on('hide', () => reportFocus(false));
+  win.on('focus', scheduleFocusReport);
+  win.on('blur', scheduleFocusReport);
+  win.on('hide', scheduleFocusReport);
   win.on('resize', saveBounds);
   win.on('move', saveBounds);
   win.on('close', (e) => {
     saveBounds();
     if (!quitting) { e.preventDefault(); win?.hide(); } // トレイに格納
   });
-  // 外部リンクは既定ブラウザで開く
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  guardLinks(win);
+  watchFullscreen(win);
+  // 読み込み直したら、別ウィンドウに出しているセッションを伝え直す
+  win.webContents.on('did-finish-load', sendPopouts);
+  void load();
+}
+
+/** 全画面になった / 戻ったことを画面に伝える(OS の操作で戻ったときもターミナルだけの表示を解く) */
+function watchFullscreen(w: BrowserWindow): void {
+  const send = (on: boolean) => { if (!w.isDestroyed()) w.webContents.send('hub:fullscreen', on); };
+  w.on('enter-full-screen', () => send(true));
+  w.on('leave-full-screen', () => send(false));
+}
+
+/** 外部リンクは既定ブラウザで開く(ウィンドウの中では開かない) */
+function guardLinks(w: BrowserWindow): void {
+  w.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
-  win.webContents.on('will-navigate', (e, url) => {
+  w.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith(`http://127.0.0.1:${port}`) && !url.startsWith('data:')) {
       e.preventDefault();
       if (/^https?:/i.test(url)) void shell.openExternal(url);
     }
   });
-  void load();
+}
+
+// ---- 別ウィンドウ(左の一覧のセッションをウィンドウの外へドラッグしたとき) ----
+function sendPopouts(): void {
+  if (win && !win.isDestroyed()) win.webContents.send('hub:popouts', [...popouts.keys()]);
+}
+
+/** セッションを別ウィンドウで開く(開いていれば前に出す)。x, y はドロップした画面上の位置 */
+function openPopout(sid: string, x?: number, y?: number): void {
+  const open = popouts.get(sid);
+  if (open && !open.isDestroyed()) {
+    if (open.isMinimized()) open.restore();
+    open.show();
+    open.focus();
+    return;
+  }
+  const pos = x !== undefined && y !== undefined ? { x: Math.round(x - 160), y: Math.round(y - 16) } : {};
+  const w = new BrowserWindow({
+    width: 960, height: 680, ...pos, minWidth: 480, minHeight: 320,
+    show: false, title: 'CC Hub', autoHideMenuBar: true,
+    ...(IS_MAC ? {} : { backgroundColor: '#1e1e1e' }),
+    icon: path.join(__dirname, '..', 'assets', 'icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true, nodeIntegration: false, sandbox: true,
+    },
+  });
+  popouts.set(sid, w);
+  guardLinks(w);
+  watchFullscreen(w);
+  w.once('ready-to-show', () => w.show());
+  w.on('focus', scheduleFocusReport);
+  w.on('blur', scheduleFocusReport);
+  // × で閉じたら親のウィンドウに戻す(そのセッションを開いて前に出す)
+  w.on('closed', () => {
+    if (popouts.get(sid) === w) popouts.delete(sid);
+    sendPopouts();
+    scheduleFocusReport();
+    if (quitting || !win || win.isDestroyed()) return;
+    showWindow();
+    win.webContents.send('hub:select-session', sid);
+  });
+  void w.loadURL(`http://127.0.0.1:${port}/?popout=${encodeURIComponent(sid)}`);
+  sendPopouts();
+}
+
+function closePopout(sid: string): void {
+  const w = popouts.get(sid);
+  if (w && !w.isDestroyed()) w.close();
+}
+
+/** このアプリのどれかのウィンドウが前面か */
+function anyFocused(): boolean {
+  if (win && !win.isDestroyed() && win.isVisible() && win.isFocused()) return true;
+  for (const w of popouts.values()) if (!w.isDestroyed() && w.isFocused()) return true;
+  return false;
+}
+
+/** ウィンドウ間でフォーカスが移る途中(一瞬どれも前面でない)は知らせないよう、少し待ってから伝える */
+let focusTimer: NodeJS.Timeout | null = null;
+let lastFocus: boolean | null = null;
+function scheduleFocusReport(): void {
+  if (focusTimer) clearTimeout(focusTimer);
+  focusTimer = setTimeout(() => {
+    focusTimer = null;
+    const f = anyFocused();
+    if (f === lastFocus) return;
+    lastFocus = f;
+    reportFocus(f);
+  }, 150);
 }
 
 function createTray(): void {
@@ -370,10 +458,12 @@ function connectWs(): void {
 }
 
 function onNotify(ev: NotifyEvent): void {
-  if (win && win.isVisible() && win.isFocused()) return; // フォーカス中は出さない
+  if (anyFocused()) return; // フォーカス中は出さない
   if (!Notification.isSupported()) return;
   const n = new Notification({ title: ev.title, body: ev.body });
   n.on('click', () => {
+    // 別ウィンドウに出しているセッションなら、そのウィンドウを前に出す
+    if (ev.sessionId && popouts.has(ev.sessionId)) return openPopout(ev.sessionId);
     showWindow();
     win?.webContents.send('hub:select-session', ev.sessionId);
   });
@@ -383,6 +473,17 @@ function onNotify(ev: NotifyEvent): void {
 // ---- レンダラーからの呼び出し(preload の ccHub.* 経由) ----
 /** 公開するチャンネル(preload と合わせる) */
 const IPC_PICK_FOLDER = 'hub:pick-folder';
+const IPC_POPOUT = 'hub:popout';
+const IPC_POPOUT_CLOSE = 'hub:popout-close';
+const IPC_SET_FULLSCREEN = 'hub:set-fullscreen';
+/** セッションの id として受け付ける形 */
+const SID_RE = /^[\w.:-]{1,200}$/;
+
+/** 自分のウィンドウ(デーモンの画面)からの呼び出しか */
+function fromOurPage(e: Electron.IpcMainEvent): boolean {
+  const ours = (win && !win.isDestroyed() && e.sender === win.webContents) || [...popouts.values()].some((w) => !w.isDestroyed() && w.webContents === e.sender);
+  return !!ours && !!e.senderFrame?.url.startsWith(`http://127.0.0.1:${port}`);
+}
 
 function registerIpc(): void {
   // フォルダ選択ダイアログ。自分のウィンドウ(デーモンの画面)からの呼び出しだけ受ける
@@ -391,6 +492,22 @@ function registerIpc(): void {
     if (!e.senderFrame?.url.startsWith(`http://127.0.0.1:${port}`)) return null;
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], title: 'フォルダを選択' });
     return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0];
+  });
+  // セッションを別ウィンドウで開く / 閉じて親のウィンドウに戻す
+  ipcMain.on(IPC_POPOUT, (e, sid: unknown, x: unknown, y: unknown) => {
+    if (!fromOurPage(e) || typeof sid !== 'string' || !SID_RE.test(sid)) return;
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+    openPopout(sid, num(x), num(y));
+  });
+  ipcMain.on(IPC_POPOUT_CLOSE, (e, sid: unknown) => {
+    if (!fromOurPage(e) || typeof sid !== 'string') return;
+    closePopout(sid);
+  });
+  // ターミナルだけの全画面: 呼んだウィンドウを全画面にする / 戻す
+  ipcMain.on(IPC_SET_FULLSCREEN, (e, on: unknown) => {
+    if (!fromOurPage(e) || typeof on !== 'boolean') return;
+    const w = BrowserWindow.fromWebContents(e.sender);
+    if (w && !w.isDestroyed() && w.isFullScreen() !== on) w.setFullScreen(on);
   });
 }
 

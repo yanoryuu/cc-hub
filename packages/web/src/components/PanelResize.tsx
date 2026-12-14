@@ -132,3 +132,115 @@ export function PanelHandle({ which, width, set }: { which: Which; width: number
     />
   );
 }
+
+// ---------------------------------------------------------------- 左パネルの上下(セッション一覧 / プロジェクト)
+const SPLIT_KEY = 'cchub_side_repos_h';
+/** プロジェクトの欄の高さの下限と、セッション一覧に最低残す高さ */
+const REPOS_MIN = 56;
+const SESSIONS_MIN = 120;
+
+/**
+ * セッション一覧とプロジェクトの間の境目。上下にドラッグしてプロジェクトの欄の高さを変える
+ * (高さは端末ごとに保存。ダブルクリックで元に戻す。キーボードでは ↑ ↓ で 16px ずつ)
+ */
+export function SideSplitHandle() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [h, setH] = useState<number | null>(() => {
+    const n = parseInt(readLocal(SPLIT_KEY, ''), 10);
+    return Number.isFinite(n) ? n : null;
+  });
+  const [drag, setDrag] = useState(false);
+  const start = useRef<{ y: number; h: number } | null>(null);
+
+  const sidebar = () => ref.current?.closest<HTMLElement>('.sidebar') ?? null;
+  const repos = () => sidebar()?.querySelector<HTMLElement>('.side-repos') ?? null;
+  /** サイドバーの高さに収まるように丸める */
+  const clamp = (v: number): number => {
+    const sb = sidebar();
+    const el = repos();
+    if (!sb || !el) return Math.round(v);
+    // プロジェクトの欄以外(見出し・セッション一覧の最低限・PR・下のナビ・つまみ)を引いた残りが上限
+    const others = sb.clientHeight - el.offsetHeight;
+    const slist = sb.querySelector<HTMLElement>('.slist')?.offsetHeight ?? 0;
+    const max = sb.clientHeight - (others - slist) - SESSIONS_MIN;
+    return Math.round(Math.max(REPOS_MIN, Math.min(Math.max(REPOS_MIN, max), v)));
+  };
+  const apply = (v: number | null) => {
+    const sb = sidebar();
+    if (!sb) return;
+    if (v === null) {
+      sb.style.removeProperty('--side-repos-h');
+      sb.style.removeProperty('--side-repos-max');
+    } else {
+      sb.style.setProperty('--side-repos-h', `${v}px`);
+      sb.style.setProperty('--side-repos-max', 'none');
+    }
+  };
+  const set = (v: number | null, save: boolean) => {
+    const n = v === null ? null : clamp(v);
+    setH(n);
+    apply(n);
+    if (save) writeLocal(SPLIT_KEY, n === null ? '' : String(n));
+  };
+
+  // 保存した高さを当てる。ウィンドウの高さが変わったら収まるように丸め直す
+  useEffect(() => {
+    apply(h === null ? null : clamp(h));
+    if (h === null) return;
+    const fit = () => apply(clamp(h));
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [h]);
+
+  useEffect(() => {
+    if (!drag) return;
+    const move = (e: PointerEvent) => {
+      const s = start.current;
+      if (s) set(s.h - (e.clientY - s.y), false);
+    };
+    const up = (e: PointerEvent) => {
+      const s = start.current;
+      if (s) set(s.h - (e.clientY - s.y), true);
+      start.current = null;
+      setDrag(false);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    document.body.classList.add('panel-resizing', 'row-resizing');
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      document.body.classList.remove('panel-resizing', 'row-resizing');
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drag]);
+
+  const current = () => h ?? repos()?.offsetHeight ?? 160;
+  return (
+    <div
+      ref={ref}
+      className={`side-split ${drag ? 'dragging' : ''}`}
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="セッション一覧とプロジェクトの境目"
+      aria-valuenow={h ?? undefined}
+      tabIndex={0}
+      title="ドラッグでセッション一覧とプロジェクトの高さを変えます(ダブルクリックで元に戻す)"
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        start.current = { y: e.clientY, h: current() };
+        setDrag(true);
+      }}
+      onDoubleClick={() => set(null, true)}
+      onKeyDown={(e) => {
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+        e.preventDefault();
+        set(current() + (e.key === 'ArrowUp' ? 16 : -16), true);
+      }}
+    />
+  );
+}

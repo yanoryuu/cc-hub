@@ -757,3 +757,118 @@
 .t-classic .dt-appr {
   background: #2f62c0;
 }
+
+/* ---------------------------------------------------------------- 左パネルの上下の境目(セッション一覧 / プロジェクト) */
+.sidebar .side-repos {
+  max-height: var(--side-repos-max, 30%);
+  height: var(--side-repos-h, auto);
+}
+.sidebar .side-repos .side-repos-list {
+  flex: 1;
+  min-height: 0;
+}
+.side-split {
+  flex: none;
+  position: relative;
+  height: 7px;
+  margin: -3px 0 -4px;
+  z-index: 3;
+  cursor: row-resize;
+  touch-action: none;
+}
+.side-split::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 2px;
+  height: 2px;
+  background: transparent;
+  transition: background 0.12s;
+}
+.side-split:hover::after,
+.side-split.dragging::after,
+.side-split:focus-visible::after {
+  background: var(--accent);
+}
+.side-split:focus-visible {
+  outline: none;
+}
+body.row-resizing {
+  cursor: row-resize;
+}
+
+/* ---------------------------------------------------------------- 別ウィンドウ(デスクトップ版) */
+.popout-app {
+  height: var(--app-h, 100vh);
+}
+.popout-app > .center {
+  flex: 1;
+  min-height: 0;
+}
+/* 一覧の行をウィンドウの外へ持っていったとき(離すと別ウィンドウで開く) */
+.slist.popping .sdrag.dragging {
+  opacity: 0.45;
+  outline: 1px dashed var(--accent);
+  outline-offset: -2px;
+}
+body:has(.slist.popping) {
+  cursor: copy;
+}
+.srow-popped {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--accent);
+  flex: none;
+}
+.popped-out .popped-acts {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* ---- ターミナルだけの全画面(F11) ---- */
+.desk.term-full .topbar,
+.desk.term-full .sidebar,
+.desk.term-full .rightpanel,
+.desk.term-full .panel-handle,
+.desk.term-full .pane-head,
+.desk.term-full .composer-dock,
+.desk.term-full .appr-banner,
+.desk.term-full .release-banner,
+.desk.term-full .stopped-bar {
+  display: none !important;
+}
+.desk.term-full .desk-body {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+.desk.term-full .center {
+  grid-column: 1 / -1;
+}
+/* 上端にマウスを持っていくと「全画面を終了」が出る(入った直後は少しの間だけ出しておく) */
+.term-full-exit {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  padding: 6px 24px 14px;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+.term-full-exit:hover,
+.term-full-exit:focus-within,
+.term-full-exit.show {
+  opacity: 1;
+}
+.term-full-exit .btn {
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+.term-full-exit .kbd {
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 11px;
+  opacity: 0.8;
+}

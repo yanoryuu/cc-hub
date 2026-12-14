@@ -8,12 +8,13 @@ import { needsRelease, useSessionWorktree } from '../repo';
 import { fmtTokens, projectKey } from '../project';
 import { CtxMeter, WhereTag, toolText } from './common';
 import { AgentRow, buildTree, countTree } from './AgentTree';
+import { canPopout, outsideWindow, popoutSession, usePoppedOut } from '../popout';
 
 // ---------------------------------------------------------------- 並べ替え(ドラッグ)
 // マウスは押したまま 6px 動かすと、タッチは 350ms 長押しすると、行をつかむ。同じグループの中で動かせる。
 // 離したら並び順を「手動」にして、今の並びを保存する(つかむ前の並び順から始める)。
 type Drop = { id: string; after: boolean };
-type Drag = { id: string; group: string; drop: Drop | null };
+type Drag = { id: string; group: string; drop: Drop | null; /** ウィンドウの外にある(離すと別ウィンドウ) */ out?: boolean };
 const ROW_SEL = '[data-sid]';
 const NO_DRAG_SEL = '.srow-act, .srow-del, .agent-caret, a, input, select';
 
@@ -63,11 +64,22 @@ function useRowReorder(onDrop: (id: string, drop: Drop) => void) {
     const x0 = e.clientX;
     const y0 = e.clientY;
     const touch = e.pointerType !== 'mouse';
+    // デスクトップ版: ウィンドウの外で離したら、そのセッションを別ウィンドウで開く
+    const popout = !touch && canPopout();
+    const pointerId = e.pointerId;
     let started = false;
     const start = () => {
       started = true;
-      update({ id, group, drop: null });
+      update({ id, group, drop: null, out: false });
       if (touch && navigator.vibrate) navigator.vibrate(15);
+      // ウィンドウの外に出てもポインターの動きを受け取る
+      if (popout) {
+        try {
+          row.setPointerCapture(pointerId);
+        } catch {
+          /* 取れなくても並べ替えはできる */
+        }
+      }
     };
     const timer = touch ? window.setTimeout(start, 350) : 0;
     const move = (ev: PointerEvent) => {
@@ -78,11 +90,14 @@ function useRowReorder(onDrop: (id: string, drop: Drop) => void) {
           if (dx > 8 || dy > 8) end(); // 長押しの前に動いた = スクロール
           return;
         }
-        if (dy < 6) return;
+        // 別ウィンドウにできるときは横に動かしても掴む(ウィンドウの外へ持っていくため)
+        if (dy < 6 && !(popout && dx >= 12)) return;
         start();
       }
       const d = dragRef.current;
-      if (d) update({ ...d, drop: rowAt(ev.clientX, ev.clientY, group) });
+      if (!d) return;
+      const out = popout && outsideWindow(ev);
+      update({ ...d, out, drop: out ? null : rowAt(ev.clientX, ev.clientY, group) });
     };
     const end = () => {
       window.clearTimeout(timer);
@@ -90,11 +105,15 @@ function useRowReorder(onDrop: (id: string, drop: Drop) => void) {
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', cancel);
     };
-    const up = () => {
+    const up = (ev: PointerEvent) => {
       end();
       const d = dragRef.current;
       if (!started || !d) return;
       update(null);
+      if (popout && outsideWindow(ev)) {
+        popoutSession(d.id, ev.screenX, ev.screenY);
+        return;
+      }
       // 掴んで離したあとのクリックで、セッションを開かない
       const swallow = (ev: MouseEvent) => {
         ev.stopPropagation();
@@ -177,6 +196,7 @@ function SessionRow({
   agents = [],
   agentsOpen = false,
   onToggleAgents,
+  popped = false,
 }: {
   s: SessionInfo;
   index: number;
@@ -186,6 +206,8 @@ function SessionRow({
   agents?: AgentNode[];
   agentsOpen?: boolean;
   onToggleAgents?: () => void;
+  /** 別ウィンドウで開いている */
+  popped?: boolean;
 }) {
   const wt = useSessionWorktree(s);
   const release = needsRelease(s, wt);
@@ -261,6 +283,11 @@ function SessionRow({
         <span className="srow-top">
           <span className="srow-name">{s.name}</span>
           {release && <span className="need-release">要解放</span>}
+          {popped && (
+            <span className="srow-popped" title="別ウィンドウで開いています" aria-label="別ウィンドウで開いています">
+              ⧉
+            </span>
+          )}
         </span>
         {showTitle && (
           <span className="srow-title" title={s.task ?? ''}>
@@ -391,6 +418,7 @@ export function SessionList({
   const [clearing, setClearing] = useState(false);
   const [closedGroups, toggleGroup] = useToggleSet(GROUPS_KEY);
   const [openAgents, toggleAgents] = useToggleSet(AGENTS_KEY);
+  const popped = usePoppedOut();
   const agents = useHub((s) => s.agents);
   const agentsBySession = useMemo(() => {
     const m = new Map<string, AgentNode[]>();
@@ -428,7 +456,7 @@ export function SessionList({
     setClearing(false);
   };
   return (
-    <nav className={`slist ${drag ? 'reordering' : ''}`} aria-label="セッション" onPointerDown={onPointerDown}>
+    <nav className={`slist ${drag ? 'reordering' : ''} ${drag?.out ? 'popping' : ''}`} aria-label="セッション" onPointerDown={onPointerDown}>
       {groups.every((g) => g.sessions.length === 0) && <div className="empty small">動いているセッションはありません</div>}
       {groups.map((g) => {
         if (g.sessions.length === 0) return null;
@@ -491,6 +519,7 @@ export function SessionList({
                       agents={agentsBySession.get(s.id)}
                       agentsOpen={openAgents.has(s.id)}
                       onToggleAgents={() => toggleAgents(s.id)}
+                      popped={popped.includes(s.id)}
                     />
                   </div>
                 );
