@@ -5,7 +5,8 @@ import { bootstrap, kickWs } from './ws';
 import { useMediaQuery } from './util';
 import { refreshPrs } from './pr';
 import { PinScreen } from './components/PinScreen';
-import { DesktopApp } from './components/DesktopApp';
+import { DesktopApp, PopoutApp } from './components/DesktopApp';
+import { POPOUT_ID } from './popout';
 import { MobileApp } from './components/MobileApp';
 import { NewSessionDialog } from './components/NewSessionDialog';
 import { Toasts } from './components/Toasts';
@@ -36,6 +37,7 @@ export function App() {
 
   // 表示中のセッションと画面のフォーカスをデーモンに伝える(見ているセッションの Windows / Discord 通知を抑えるため)
   const viewing = useHub((s) => {
+    if (POPOUT_ID) return POPOUT_ID;
     const mobile = !desktop;
     const shown = mobile ? s.mobileTab === 'sessions' && s.mobileDetail : s.deskView === 'session';
     return shown ? s.selectedId : null;
@@ -46,6 +48,12 @@ export function App() {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const send = () => {
       const focused = document.visibilityState === 'visible' && document.hasFocus();
+      // デスクトップ版はウィンドウが複数あるので、前面のウィンドウだけが伝える
+      // (前面でなくなったことはアプリ本体がまとめて伝える。後から届いた別のウィンドウの分で上書きしないため)
+      if (window.ccHub && !focused) {
+        last = '';
+        return;
+      }
       const body = { sessionId: viewing, focused };
       const key = JSON.stringify(body);
       if (key === last) return;
@@ -109,7 +117,7 @@ export function App() {
 
   return (
     <>
-      {desktop ? <DesktopApp /> : <MobileApp />}
+      {POPOUT_ID ? <PopoutApp id={POPOUT_ID} /> : desktop ? <DesktopApp /> : <MobileApp />}
       <NewSessionDialog />
       <CloneRepoModal />
       <DeployDialogs />

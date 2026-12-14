@@ -1,6 +1,7 @@
 // デスクトップレイアウト(幅 900px 以上): 上部バー / 左サイドバー / 中央ターミナル / 右パネル
 // 中央はセッション / ゲーム / リポジトリ / PR / スキル / MCP(セッション以外の表示中は右パネルを畳んで中央を広げる)
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import { enterTermFull, exitTermFull, setTermFullAvailable, useTermFull, wireTermFull } from '../termFull';
 import type { SessionInfo } from '@cc-hub/shared';
 import { type RightTab, orderedSessions, useHub } from '../store';
 import { TopBar } from './TopBar';
@@ -29,7 +30,8 @@ import { HistoryView } from './History';
 import { TOP_ORDER } from './TopBar';
 import { Overview } from './Overview';
 import { isMod } from '../util';
-import { PanelHandle, usePanelWidths } from './PanelResize';
+import { PanelHandle, SideSplitHandle, usePanelWidths } from './PanelResize';
+import { canPopout, closePopout, popoutSession, usePoppedOut } from '../popout';
 
 function ApprovalDrawer() {
   const open = useHub((s) => s.approvalDrawer);
@@ -143,10 +145,144 @@ function SideNav() {
   );
 }
 
+/** セッションの上部のヘッダー(名前・状態・ブランチ・ボタン)。親のウィンドウと別ウィンドウで共用 */
+function SessionHeader({ session, fontCtl, popped }: { session: SessionInfo; fontCtl: React.ReactNode; popped?: boolean }) {
+  const repo = useHub((s) => (session.repoId ? s.repos[session.repoId] : undefined));
+  return (
+    <div className="pane-head">
+      <span className="pane-name" title={session.name}>
+        {session.name}
+      </span>
+      <StatusBadge status={session.status} />
+      <WhereTag session={session} />
+      {session.branch ? (
+        <span className="pane-branch mono" title={`${repo ? `${repo.id} / ` : ''}${session.branch}\n${session.cwd}`}>
+          {repo && <span className="pane-repo">{repo.name}</span>}
+          {session.branch}
+        </span>
+      ) : (
+        <span className="pane-cwd mono" title={session.cwd}>
+          {session.cwd}
+        </span>
+      )}
+      <span className="spacer" />
+      <LauncherBar session={session} />
+      {session.managed ? (
+        <PowerShellButton session={session} className="btn ghost sm head-act" />
+      ) : (
+        <TakeoverButton session={session} className="btn primary sm head-act" />
+      )}
+      {session.managed && (
+        <button className="btn ghost sm head-act" title="ターミナルだけを画面いっぱいに表示します(F11 で切り替え)" onClick={enterTermFull}>
+          ⛶ 全画面
+        </button>
+      )}
+      {popped ? (
+        <button className="btn ghost sm head-act" title="このウィンドウを閉じて、元のウィンドウに戻します" onClick={() => closePopout(session.id)}>
+          ↩ 元のウィンドウに戻す
+        </button>
+      ) : (
+        canPopout() && (
+          <button
+            className="btn ghost sm head-act"
+            title="このセッションを別のウィンドウで開きます(左の一覧の行をウィンドウの外へドラッグしても開けます)"
+            onClick={() => popoutSession(session.id)}
+          >
+            ⧉ 別ウィンドウ
+          </button>
+        )
+      )}
+      {fontCtl}
+    </div>
+  );
+}
+
+/** ターミナルだけの全画面のとき: 上端にマウスを持っていくと出る「全画面を終了」 */
+function TermFullExit() {
+  const [hint, setHint] = useState(true);
+  useEffect(() => {
+    // ボタンから入ってもすぐ打てるように、ターミナルにフォーカスを戻す
+    document.querySelector<HTMLElement>('.term-stack .xterm-helper-textarea')?.focus();
+    const t = setTimeout(() => setHint(false), 2500);
+    return () => clearTimeout(t);
+  }, []);
+  return (
+    <div className={`term-full-exit ${hint ? 'show' : ''}`}>
+      <button className="btn sm" onClick={exitTermFull} title="元の表示に戻します">
+        全画面を終了 <span className="kbd">F11</span>
+      </button>
+    </div>
+  );
+}
+
+/** ターミナルを出しているかを全画面モードに伝え、全画面なら外枠に印を付ける */
+function useTermFullFrame(showingTerm: boolean): boolean {
+  const full = useTermFull();
+  useEffect(wireTermFull, []);
+  useEffect(() => setTermFullAvailable(showingTerm), [showingTerm]);
+  return full && showingTerm;
+}
+
+/** 別ウィンドウ(?popout=<id>): そのセッションだけを表示する。× で閉じると親のウィンドウに戻る */
+export function PopoutApp({ id }: { id: string }) {
+  const session = useHub((s) => s.sessions[id]);
+  const loaded = useHub((s) => s.loaded);
+  const full = useTermFullFrame(!!session?.managed);
+  useEffect(() => {
+    document.title = session ? `${session.name} — CC Hub` : 'CC Hub';
+  }, [session?.name]);
+  return (
+    <div className={`desk popout-app ${full ? 'term-full' : ''}`}>
+      {full && <TermFullExit />}
+      <main className="center">
+        {session ? (
+          <SessionPane key={session.id} session={session} desktop header={(fontCtl) => <SessionHeader session={session} fontCtl={fontCtl} popped />} />
+        ) : (
+          <div className="empty big empty-state">
+            {loaded ? (
+              <>
+                <p className="empty-title">セッションが見つかりません</p>
+                <p className="empty-desc">一覧から削除されたか、まだ読み込めていません。</p>
+                <button className="btn" onClick={() => closePopout(id)}>
+                  閉じて元のウィンドウに戻る
+                </button>
+              </>
+            ) : (
+              '読み込み中…'
+            )}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
+
+/** 親のウィンドウで、別ウィンドウに出しているセッションを選んだときの表示 */
+function PoppedOutPlaceholder({ session }: { session: SessionInfo }) {
+  return (
+    <div className="empty big empty-state popped-out">
+      <svg className="empty-ico" width="44" height="44" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3" y="7" width="13" height="13" rx="2" fill="none" stroke="currentColor" strokeWidth="1.4" />
+        <path d="M9 4h9a2 2 0 0 1 2 2v9" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+      </svg>
+      <p className="empty-title">「{session.name}」は別のウィンドウで開いています</p>
+      <p className="empty-desc">別ウィンドウの × で閉じると、ここに戻ります。</p>
+      <div className="popped-acts">
+        <button className="btn primary" onClick={() => popoutSession(session.id)}>
+          そのウィンドウを表示
+        </button>
+        <button className="btn" onClick={() => closePopout(session.id)}>
+          ここに戻す
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function DesktopApp() {
   const selectedId = useHub((s) => s.selectedId);
   const session = useHub((s) => (s.selectedId ? s.sessions[s.selectedId] : undefined));
-  const repo = useHub((s) => (session?.repoId ? s.repos[session.repoId] : undefined));
+  const poppedOut = usePoppedOut();
   const loaded = useHub((s) => s.loaded);
   const openSession = useHub((s) => s.open);
   const view = useHub((s) => s.deskView);
@@ -198,9 +334,11 @@ export function DesktopApp() {
   const wide = view !== 'session' && view !== 'game';
   const setTopView = useHub((s) => s.setTopView);
   const panels = usePanelWidths(!wide);
+  const full = useTermFullFrame(view === 'session' && !!session?.managed && !poppedOut.includes(session.id));
 
   return (
-    <div className="desk">
+    <div className={`desk ${full ? 'term-full' : ''}`}>
+      {full && <TermFullExit />}
       <TopBar />
       <div className={`desk-body ${wide ? 'wide' : ''}`} ref={panels.bodyRef} style={panels.style}>
         <PanelHandle which="side" width={panels.side} set={panels.set} />
@@ -211,6 +349,7 @@ export function DesktopApp() {
             <SortControl />
           </div>
           <SessionList onPick={openSession} activeOnlyInSessionView={view !== 'session'} />
+          <SideSplitHandle />
           <SidebarPrs />
           <SidebarRepos />
           <SideNav />
@@ -260,39 +399,10 @@ export function DesktopApp() {
                 <RepoListPage />
               )}
             </div>
+          ) : session && poppedOut.includes(session.id) ? (
+            <PoppedOutPlaceholder session={session} />
           ) : session ? (
-            <SessionPane
-              key={session.id}
-              session={session}
-              desktop
-              header={(fontCtl) => (
-                <div className="pane-head">
-                  <span className="pane-name" title={session.name}>
-                    {session.name}
-                  </span>
-                  <StatusBadge status={session.status} />
-                  <WhereTag session={session} />
-                  {session.branch ? (
-                    <span className="pane-branch mono" title={`${repo ? `${repo.id} / ` : ''}${session.branch}\n${session.cwd}`}>
-                      {repo && <span className="pane-repo">{repo.name}</span>}
-                      {session.branch}
-                    </span>
-                  ) : (
-                    <span className="pane-cwd mono" title={session.cwd}>
-                      {session.cwd}
-                    </span>
-                  )}
-                  <span className="spacer" />
-                  <LauncherBar session={session} />
-                  {session.managed ? (
-                    <PowerShellButton session={session} className="btn ghost sm head-act" />
-                  ) : (
-                    <TakeoverButton session={session} className="btn primary sm head-act" />
-                  )}
-                  {fontCtl}
-                </div>
-              )}
-            />
+            <SessionPane key={session.id} session={session} desktop header={(fontCtl) => <SessionHeader session={session} fontCtl={fontCtl} />} />
           ) : (
             <div className="empty big empty-state">
               {loaded ? (
