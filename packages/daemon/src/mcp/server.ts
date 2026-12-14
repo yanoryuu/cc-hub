@@ -20,6 +20,7 @@ const INSTRUCTIONS =
   'Unity のプロジェクトや自作ツールは set_app_launcher で「アプリを開く」ボタンとして登録すると、ユーザーが CC Hub からいつでも起動できます。' +
   'ユーザーに頼まれたら、register_project でフォルダをプロジェクトとして登録したり、start_session で CC Hub に新しいセッションを起動したりできます(list_projects で一覧を確認)。' +
   'スクリーンショットやモックなどの画像をユーザーに見せたいときは send_images で Discord に送れます(ターンの終わりの通知のスレッドに投稿されます)。' +
+  '360 度の映像(equirectangular の動画や静止画)をユーザーに見てもらいたいときは preview_360 で CC Hub の画面に出せます(外部には送りません)。' +
   'cwd を受け取るツールには、必ずあなたの現在の作業ディレクトリの絶対パスを渡してください。';
 
 export interface McpHttpDeps extends McpDeps {

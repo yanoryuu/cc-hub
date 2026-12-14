@@ -1,9 +1,10 @@
 // CC Hub の MCP サーバーのツール定義(説明文・入力スキーマ・入力の検証・処理)。
 // 呼び出し元の claude は自分が誰かを名乗らないため、セッション / プロジェクトは引数の cwd(作業フォルダ)から推定する。
 // (ヘッダー X-CC-Hub-Session が展開済みで届いた場合はそれを優先する)
+import fs from 'node:fs';
 import path from 'node:path';
 import { SESSION_MODELS } from '@cc-hub/shared';
-import type { AppLauncher, DeployJob, FolderProject, ModePreset, RepoInfo, ServerInfo, SessionInfo, StartSessionRequest } from '@cc-hub/shared';
+import type { Preview360, AppLauncher, DeployJob, FolderProject, ModePreset, RepoInfo, ServerInfo, SessionInfo, StartSessionRequest } from '@cc-hub/shared';
 import type { DeployService } from '../deploy/service';
 import type { FirebaseInfoService } from '../firebase/info';
 import { infoSummary } from '../firebase/info';
@@ -14,6 +15,7 @@ import { launchUnity, unityStatus } from '../unity/launcher';
 import { LAUNCHER_COMMAND_MAX, LAUNCHER_LABEL_MAX, LAUNCHER_MAX, unityMessage } from '../session/launchers';
 import { IMAGES_MAX, IMAGE_MAX_BYTES } from '../notify/images';
 import { folderKey } from '../project/folders';
+import { mediaKind } from '../media';
 
 export class ToolInputError extends Error {}
 
@@ -283,6 +285,23 @@ export const TOOLS: ToolDef[] = [
     required: ['cwd', 'paths'],
     readOnly: false,
   },
+  {
+    name: 'preview_360',
+    description:
+      '360 度の映像(equirectangular 2:1 の動画 mp4 / mov / webm、または静止画 jpg / png)を、CC Hub の画面(PC とスマホ)でユーザーに見回してもらいます。' +
+      'セッションの画面に「360° プレビュー」の帯が出て、ユーザーが開くとドラッグで見回せます(動画は再生・シーク・← → で 5 秒送り)。' +
+      'ファイルは外部には送りません(ユーザーの PC から CC Hub の画面に配信するだけ)。' +
+      '書き出しが終わって確かめてほしいときに使ってください。ファイルはこのセッションの作業フォルダの中に置いてください(相対パスは cwd 基準)。' +
+      '本番のファイルが重い(数 GB など)ときは、確認用の軽い版(4K など)を light_path に渡すと、スマホではそちらを使います。',
+    props: {
+      cwd: CWD_PROP,
+      path: { type: 'string', description: '360 度の映像のファイルのパス', maxLength: 1000 },
+      light_path: { type: 'string', description: 'スマホ用の軽い版のパス(省略可。例: 確認用の 4K 版)', maxLength: 1000 },
+      title: { type: 'string', description: '何の映像か(例: 「v12 歌詞入り・確認用」)。省略時はファイル名', maxLength: 120 },
+    },
+    required: ['cwd', 'path'],
+    readOnly: false,
+  },
 ];
 
 /** MCP の tools/list に返す形 */
@@ -367,6 +386,8 @@ export interface McpDeps {
   } | null;
   /** Discord に送る画像を預ける(NotifyService)。戻り値 = このターンで預かっている枚数。無ければ send_images はエラー */
   images?: { queue: (sessionId: string, paths: string[], cwd: string | null, caption: string) => number } | null;
+  /** 360 度の映像のプレビューを足す(SessionManager)。無ければ preview_360 はエラー */
+  previews360?: { add: (sessionId: string, p: Omit<Preview360, 'id' | 'at'>) => Preview360 } | null;
   /** プロジェクトの一覧・フォルダの登録・セッションの起動。無ければ list_projects などはエラー */
   projects?: {
     repos: () => RepoInfo[];
@@ -704,6 +725,40 @@ export async function callTool(name: string, rawArgs: unknown, d: McpDeps, ctx: 
         message:
           `画像を預かりました(このターンで ${n} 枚)。このターンが終わったとき、Discord の入力待ちの通知のスレッドに投稿します。` +
           'ユーザーには「Discord に画像を送ります」と伝えてください。',
+      };
+    }
+    case 'preview_360': {
+      if (!d.previews360) throw new ToolInputError('360 度のプレビューは使えません');
+      const s = caller();
+      if (!s) throw new ToolInputError(`この作業フォルダの CC Hub のセッションが見つかりません: ${a.cwd}(CC Hub で起動したセッションから呼んでください)`);
+      const rel = (p: unknown, label: string): { rel: string; kind: 'video' | 'image' } => {
+        const raw = String(p ?? '').trim();
+        if (!raw) throw new ToolInputError(`${label}を指定してください`);
+        const abs = path.resolve(a.cwd ?? s.cwd, raw);
+        if (!isInside(s.cwd, abs)) throw new ToolInputError(`${label}はセッションの作業フォルダ(${s.cwd})の中に置いてください: ${abs}`);
+        const kind = mediaKind(abs);
+        if (kind !== 'video' && kind !== 'image') throw new ToolInputError(`${label}は動画(mp4 / mov / webm)か画像(jpg / png)にしてください: ${abs}`);
+        let st: fs.Stats;
+        try {
+          st = fs.statSync(abs);
+        } catch {
+          throw new ToolInputError(`${label}が見つかりません: ${abs}`);
+        }
+        if (!st.isFile()) throw new ToolInputError(`${label}がファイルではありません: ${abs}`);
+        return { rel: path.relative(s.cwd, abs).split(path.sep).join('/'), kind };
+      };
+      const main = rel(a.path, 'path ');
+      const light = a.light_path ? rel(a.light_path, 'light_path ') : null;
+      if (light && light.kind !== main.kind) throw new ToolInputError('path と light_path は同じ種類(動画どうし / 画像どうし)にしてください');
+      const title = String(a.title ?? '').trim() || main.rel.slice(main.rel.lastIndexOf('/') + 1);
+      d.previews360.add(s.id, { path: main.rel, ...(light ? { lightPath: light.rel } : {}), kind: main.kind, title });
+      return {
+        session: s.name,
+        title,
+        message:
+          `CC Hub のセッション「${s.name}」の画面に 360° プレビュー「${title}」を出しました。` +
+          'ユーザーには「CC Hub のセッションの画面の 360° プレビューから見られます」と伝えてください。' +
+          (main.kind === 'video' ? '再生できない場合は、ブラウザで再生できる形式(H.264 / H.265 の mp4)か確かめてください。' : ''),
       };
     }
   }

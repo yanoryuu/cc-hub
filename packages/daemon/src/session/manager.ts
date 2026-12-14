@@ -14,7 +14,7 @@ import type {
   StartSessionRequest,
   HistoryMessage,
 } from '@cc-hub/shared';
-import { DEFAULT_SESSION_MODEL } from '@cc-hub/shared';
+import { DEFAULT_SESSION_MODEL, PREVIEW360_MAX, type Preview360 } from '@cc-hub/shared';
 import { sessionModel } from './model';
 import { buildModePrompt, hasLocalCommander, READ_ONLY_ARG, SessionModes } from './modes';
 import { bus } from '../bus';
@@ -898,6 +898,16 @@ export class SessionManager {
     e.info.launchers = next;
     this.touch(e);
     return next;
+  }
+
+/** 360 度の映像のプレビューを足す(MCP の preview_360)。同じファイルなら置き換えて先頭へ。保存はしない(CC Hub の実行中だけ) */
+  addPreview360(id: string, p: Omit<Preview360, 'id' | 'at'>): Preview360 {
+    const e = this.require(id);
+    const item: Preview360 = { ...p, id: crypto.randomUUID(), at: Date.now() };
+    const rest = (e.info.previews360 ?? []).filter((x) => x.path !== p.path);
+    e.info.previews360 = [item, ...rest].slice(0, PREVIEW360_MAX);
+    this.touch(e, false);
+    return item;
   }
 
   removeLauncher(id: string, label: string): AppLauncher[] {

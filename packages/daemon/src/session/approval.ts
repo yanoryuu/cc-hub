@@ -24,6 +24,30 @@ const BOX_RE = /^\s*[│╭╮╰╯┃]/;
 // 選択メニューの操作ヒント(番号なし選択肢の判定に使う)
 /** 複数選択の質問の選択肢(「[ ] りんご」「[✔] みかん」) */
 export const CHECKBOX_RE = /^\[[ ✔✓xX×]\]/;
+/** AskUserQuestion の上の見出しのタブ(「←  ☐ 果物  ✔ Submit  →」) */
+const TAB_LINE_RE = /^←|^[☐☑☒✔]\s|[☐☑☒]\s.*✔\s*Submit/;
+
+/**
+ * at 行を含む段落(上下の空行・罫線・見出しのタブ・選択肢の行 limit まで)をつなげた文。
+ * 端末の折り返しで切れた行は、日本語ならそのまま、英語どうしなら空白を挟んでつなぐ
+ */
+function paragraphAt(lines: string[], at: number, limit: number): string | null {
+  const ok = (i: number) => {
+    const t = (lines[i] ?? '').replace(/[│┃]/g, '').trim();
+    return !!t && !BORDER_RE.test(lines[i]) && !TAB_LINE_RE.test(t);
+  };
+  if (!ok(at)) return null;
+  let from = at;
+  while (from - 1 >= 0 && at - (from - 1) < 12 && ok(from - 1)) from--;
+  let to = at;
+  while (to + 1 < limit && to + 1 - from < 12 && ok(to + 1)) to++;
+  let out = '';
+  for (let i = from; i <= to; i++) {
+    const t = lines[i].replace(/[│┃]/g, '').trim();
+    out += out && /[A-Za-z0-9,.;:!?]$/.test(out) && /^[A-Za-z0-9]/.test(t) ? ` ${t}` : t;
+  }
+  return out.slice(0, 1000);
+}
 /** 複数選択の質問の「送信」行(番号が付かない。複数の質問なら Next) */
 const SUBMIT_RE = /^(?:(❯|>)\s*)?(Submit|Next|送信|次へ)\s*$/;
 /** 送信行の選択肢の n */
@@ -92,15 +116,34 @@ function detectNumbered(lines: string[], cwd: string): DetectedApproval | null {
   // (AskUserQuestion のダイアログは「赤と青、どちらが好きですか？」のような自由な文になる)
   let question: string | null = null;
   let fallback: string | null = null;
+  let qLine = -1;
+  let fbLine = -1;
+  let known = false;
   for (let i = first - 1; i >= Math.max(0, first - 10); i--) {
     const t = lines[i].replace(/[│┃]/g, '').trim();
     if (!t || BORDER_RE.test(lines[i])) continue;
     if (QUESTION_RE.test(t)) {
       question = t;
+      known = true;
       break;
     }
-    if (!question && /[?？]\s*$/.test(t)) question = t;
-    if (!fallback && !/^[☐☑✔]/.test(t)) fallback = t;
+    if (!question && /[?？]\s*$/.test(t)) {
+      question = t;
+      qLine = i;
+    }
+    if (!fallback && !TAB_LINE_RE.test(t)) {
+      fallback = t;
+      fbLine = i;
+    }
+  }
+  // 狭い画面(スマホ)では質問文が何行にも折り返す。拾った行を含む段落(空行・罫線・見出しのタブまで)をつなげて全文にする
+  if (!known) {
+    const at = qLine >= 0 ? qLine : fbLine;
+    const para = at >= 0 ? paragraphAt(lines, at, first) : null;
+    if (para) {
+      if (qLine >= 0) question = para;
+      else fallback = para;
+    }
   }
   // 複数選択(や複数の質問)の最後の確認画面「Review your answers」: 操作ヒントも「?」で終わる行も無いので、
   // 見出しで見分けて、質問と答えを質問文にする(例: 「回答の確認: 好きな果物は？ → みかん, ぶどう」)

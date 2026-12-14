@@ -44,6 +44,7 @@ test('ツールの一覧は契約どおり', () => {
       'register_project',
       'start_session',
       'send_images',
+      'preview_360',
     ],
   );
   const r = listToolsResult() as any;
@@ -245,6 +246,38 @@ test('start_session: 呼び出し元ごとの回数制限', async () => {
   await callTool('start_session', { cwd: 'D:\\AITEST\\b', instruction: 'x' }, deps, ctx);
   assert.equal(started.length, START_MAX + 1);
   resetStartLog();
+});
+
+test('preview_360: 作業フォルダの中の動画・画像だけ、相対パスで渡す', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const parent = fs.existsSync('D:\\AITEST') ? 'D:\\AITEST' : os.tmpdir();
+  const root = fs.mkdtempSync(path.join(parent, 'cchub-p360-'));
+  try {
+    fs.mkdirSync(path.join(root, '_export'));
+    for (const f of ['main.mp4', 'main_preview4K.mp4', 'still.jpg', 'notes.txt']) fs.writeFileSync(path.join(root, '_export', f), 'x');
+    const added: any[] = [];
+    const deps = {
+      deploy: {} as any,
+      instructions: {} as any,
+      repoIdForCwd: () => null,
+      sessions: () => ({ mv: S({ id: 'mv', name: 'ミュージックビデオ', cwd: root }) }),
+      previews360: { add: (sid: string, p: any) => (added.push({ sid, ...p }), { ...p, id: 'p1', at: 1 }) },
+    };
+    const ctx = { sessionId: null };
+    const r: any = await callTool('preview_360', { cwd: root, path: '_export/main.mp4', light_path: path.join(root, '_export', 'main_preview4K.mp4'), title: 'v12' }, deps, ctx);
+    assert.equal(r.title, 'v12');
+    assert.deepEqual(added[0], { sid: 'mv', path: '_export/main.mp4', lightPath: '_export/main_preview4K.mp4', kind: 'video', title: 'v12' });
+    await callTool('preview_360', { cwd: root, path: '_export/still.jpg' }, deps, ctx);
+    assert.equal(added[1].title, 'still.jpg');
+    assert.equal(added[1].kind, 'image');
+    await assert.rejects(callTool('preview_360', { cwd: root, path: '_export/notes.txt' }, deps, ctx), /動画/);
+    await assert.rejects(callTool('preview_360', { cwd: root, path: '_export/none.mp4' }, deps, ctx), /見つかりません/);
+    await assert.rejects(callTool('preview_360', { cwd: root, path: '../outside.mp4' }, deps, ctx), /作業フォルダ/);
+    await assert.rejects(callTool('preview_360', { cwd: root, path: '_export/main.mp4', light_path: '_export/still.jpg' }, deps, ctx), /同じ種類/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 void Promise.all(pending).then(() => console.log(`\nmcp: ${passed} passed`));

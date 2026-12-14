@@ -12,6 +12,7 @@ import { errText, sessionApi } from '../api';
 import { flushPendingSend, usePendingSend } from '../composer';
 import { useSessionWorktree } from '../repo';
 import { readLocal, writeLocal } from '../util';
+import { Preview360Bar } from './Preview360';
 
 const QUICK_KEYS: { label: string; title?: string; key?: string; cmd?: string; scroll?: -1 | 1 }[] = [
   { label: '▲上', title: '上へスクロール', scroll: -1 },
@@ -179,6 +180,7 @@ export function SessionPane({
       {/* スマホは承認の帯を端末に重ねる(帯で端末が縮む → Claude が描き直す → 帯が変わる、のループを防ぐ) */}
       {(desktop || !session.managed) && <ApprovalBanner session={session} />}
       <ReleaseBanner session={session} />
+      <Preview360Bar session={session} mobile={!desktop} />
       {session.managed ? (
         <>
           <div className="term-stack">
