@@ -144,6 +144,8 @@ export interface SessionInfo {
   tokens?: SessionTokens | null;
   /** 「アプリを開く」ボタン(Unity エディタや自作ツールなど)。ユーザーか Claude(MCP の set_app_launcher)が登録する */
   launchers?: AppLauncher[];
+  /** Claude が MCP の preview_360 で送った 360 度の映像(新しい順、最大 PREVIEW360_MAX 件) */
+  previews360?: Preview360[];
   /** 使っていないので CC Hub が自動で止めた(「再開」で続きから。作業ツリーは自動解放しない) */
   idleStopped?: boolean;
   /** 「自動で止めない」: 使っていなくても自動停止しない(POST /api/sessions/:id/keep で切り替え) */
@@ -1195,4 +1197,19 @@ export interface MediaItem {
   kind: MediaKind;
   size: number;
   mtime: number;
+}
+
+// ---------------------------------------------------------------- 360 度の映像のプレビュー(MCP の preview_360)
+
+export const PREVIEW360_MAX = 10;
+
+/** Claude が見せたい 360 度の映像(equirectangular 2:1)。path はセッションの作業フォルダからの相対パス(/ 区切り) */
+export interface Preview360 {
+  id: string;
+  path: string;
+  /** スマホ用の軽い版(確認用の 4K など)。無ければ path を使う */
+  lightPath?: string;
+  kind: 'video' | 'image';
+  title: string;
+  at: number;
 }

@@ -9,6 +9,7 @@ import { fmtSize } from '../project';
 import { fmtAgo } from '../pr';
 import { baseName, fmtDate, useNow } from '../util';
 import { Spinner } from './RepoCommon';
+import { Pano360Viewer, type PanoSource } from './Preview360';
 
 type Filter = '' | MediaKind;
 
@@ -204,6 +205,7 @@ function MediaLightbox({
   onClose: () => void;
 }) {
   const item = items[index];
+  const [pano, setPano] = useState<PanoSource | null>(null);
   // 閉じたら開く前にフォーカスがあった要素へ戻す
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
@@ -214,6 +216,7 @@ function MediaLightbox({
   const swipeable = item?.kind !== 'model';
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (pano) return; // 360° の表示中はそちらのキー操作
       if (e.key === 'Escape') {
         e.stopPropagation();
         onClose();
@@ -226,7 +229,7 @@ function MediaLightbox({
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [index, items.length, onIndex, onClose]);
+  }, [index, items.length, onIndex, onClose, pano]);
   if (!item) return null;
   return createPortal(
     <div className="mv-lightbox" role="dialog" aria-modal="true" aria-label={`${MEDIA_KIND_LABEL[item.kind]}: ${baseName(item.path)}`}>
@@ -244,6 +247,15 @@ function MediaLightbox({
         <button className="icon-btn" onClick={() => onIndex(index + 1)} disabled={index >= items.length - 1} aria-label="次へ" title="次へ(→)">
           <Icon name="next" />
         </button>
+        {(item.kind === 'video' || item.kind === 'image') && (
+          <button
+            className="btn ghost sm"
+            onClick={() => setPano({ sessionId, path: item.path, kind: item.kind as 'video' | 'image', title: baseName(item.path) })}
+            title="360 度の映像(2:1)として見回す"
+          >
+            360°
+          </button>
+        )}
         <a className="icon-btn" href={mediaRawUrl(sessionId, item.path)} download={baseName(item.path)} aria-label="保存" title="保存">
           <Icon name="save" />
         </a>
@@ -270,6 +282,7 @@ function MediaLightbox({
       >
         <MediaBody key={item.path} sessionId={sessionId} item={item} />
       </div>
+      {pano && <Pano360Viewer src={pano} onClose={() => setPano(null)} />}
     </div>,
     document.body,
   );

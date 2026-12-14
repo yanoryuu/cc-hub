@@ -49,6 +49,33 @@ test('AskUserQuestion の選択肢と質問文を取り出す', () => {
   assert.deepEqual(approvalKeys(a, '2'), ['2']);
 });
 
+// スマホの狭い画面: 質問文が折り返して何行にもなる。全文をつなげて取り出し、上の見出しのタブは入れない
+test('AskUserQuestion: 折り返した質問文をつなげる(見出しのタブは入れない)', () => {
+  const narrow = [
+    '─'.repeat(40),
+    '←  ☐ 見る端末  ☐ 開き方  ✔ Submit  →',
+    '',
+    'CC Hub での 360 度の映像のプレビュー',
+    'は、どの端末で見られるようにしますか?',
+    '(外部のサービスには上げません)',
+    '',
+    '❯ 1. PC とスマホの両方',
+    '     両方で見る',
+    '  2. PC 版だけ',
+    '  3. Type something.',
+    '─'.repeat(40),
+    '  4. Chat about this',
+    '',
+    'Enter to select · ↑/↓ to navigate · Esc to cancel',
+  ];
+  const a = detectApproval(narrow, 'D:\\x');
+  assert.ok(a);
+  assert.equal(a.question, 'CC Hub での 360 度の映像のプレビューは、どの端末で見られるようにしますか?(外部のサービスには上げません)');
+  const en = [...narrow];
+  en.splice(3, 3, 'Which devices should be able to', 'preview the 360 video?');
+  assert.equal(detectApproval(en, 'D:\\x')!.question, 'Which devices should be able to preview the 360 video?');
+});
+
 const trust = [
   '─'.repeat(100),
   ' Accessing workspace:',

@@ -182,6 +182,7 @@ function main(): void {
         upsert: (sessionId, spec) => sessions.upsertLauncher(sessionId, spec, 'claude'),
         remove: (sessionId, label) => sessions.removeLauncher(sessionId, label),
       },
+      previews360: { add: (sessionId, p) => sessions.addPreview360(sessionId, p) },
       images: { queue: (sessionId, paths, cwd, caption) => notify.queueImages(sessionId, loadImages(paths, cwd), caption) },
       projects: {
         repos: () => Object.values(repos.all()),
