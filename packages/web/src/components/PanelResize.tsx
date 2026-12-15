@@ -1,5 +1,6 @@
 // デスクトップの左(セッション一覧)・右パネルの幅をドラッグで変える。幅は端末ごとに保存する。
-// ダブルクリックで元の幅に戻す。キーボードでは ← → で 16px ずつ動かせる
+// 縦長の画面では右パネルをターミナルの下に置き、その高さを変える(bottom)。
+// ダブルクリックで元の大きさに戻す。キーボードでは矢印キーで 16px ずつ動かせる
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { readLocal, writeLocal } from '../util';
 
@@ -9,37 +10,51 @@ const SIDE_MIN = 200;
 const SIDE_MAX = 560;
 const RIGHT_MIN = 240;
 const RIGHT_MAX = 760;
-/** 真ん中(ターミナル)に最低これだけは残す */
+export const BOTTOM_DEFAULT = 340;
+const BOTTOM_MIN = 160;
+const BOTTOM_MAX = 1400;
+/** 真ん中(ターミナル)に最低これだけは残す(幅・縦長のときの高さ) */
 const CENTER_MIN = 360;
+const CENTER_MIN_H = 260;
 
-type Which = 'side' | 'right';
-const KEY: Record<Which, string> = { side: 'cchub_side_w', right: 'cchub_right_w' };
-const DEF: Record<Which, number> = { side: SIDE_DEFAULT, right: RIGHT_DEFAULT };
+type Which = 'side' | 'right' | 'bottom';
+const KEY: Record<Which, string> = { side: 'cchub_side_w', right: 'cchub_right_w', bottom: 'cchub_bottom_h' };
+const DEF: Record<Which, number> = { side: SIDE_DEFAULT, right: RIGHT_DEFAULT, bottom: BOTTOM_DEFAULT };
 
 function readW(w: Which): number {
   const n = parseInt(readLocal(KEY[w], ''), 10);
   return Number.isFinite(n) ? n : DEF[w];
 }
 
-/** 画面の幅に収まるように丸める */
+/** 画面の幅(bottom は高さ)に収まるように丸める */
 function clampW(w: Which, v: number, other: number, total: number): number {
-  const [min, max] = w === 'side' ? [SIDE_MIN, SIDE_MAX] : [RIGHT_MIN, RIGHT_MAX];
-  const room = total > 0 ? total - other - CENTER_MIN : max;
+  const [min, max] = w === 'side' ? [SIDE_MIN, SIDE_MAX] : w === 'right' ? [RIGHT_MIN, RIGHT_MAX] : [BOTTOM_MIN, BOTTOM_MAX];
+  const room = total > 0 ? total - other - (w === 'bottom' ? CENTER_MIN_H : CENTER_MIN) : max;
   return Math.round(Math.max(min, Math.min(max, room, v)));
 }
 
-/** 左右の幅(CSS 変数として desk-body に渡す)と、つまみの部品 */
-export function usePanelWidths(hasRight: boolean) {
+/**
+ * 左右の幅と、縦長の画面での下のパネルの高さ(CSS 変数として desk-body に渡す)。
+ * portrait のときは右パネルが下にあるので、左の幅は右パネルの幅を引かずに丸める
+ */
+export function usePanelWidths(hasRight: boolean, portrait = false) {
   const [side, setSide] = useState(() => readW('side'));
   const [right, setRight] = useState(() => readW('right'));
+  const [bottom, setBottom] = useState(() => readW('bottom'));
   const bodyRef = useRef<HTMLDivElement>(null);
 
   const set = useCallback((w: Which, v: number, save = true) => {
     const total = bodyRef.current?.clientWidth ?? 0;
     if (w === 'side') {
       setSide((_) => {
-        const n = clampW('side', v, hasRightRef.current ? rightRef.current : 0, total);
+        const n = clampW('side', v, hasRightRef.current && !portraitRef.current ? rightRef.current : 0, total);
         if (save) writeLocal(KEY.side, String(n));
+        return n;
+      });
+    } else if (w === 'bottom') {
+      setBottom((_) => {
+        const n = clampW('bottom', v, 0, bodyRef.current?.clientHeight ?? 0);
+        if (save) writeLocal(KEY.bottom, String(n));
         return n;
       });
     } else {
@@ -53,65 +68,75 @@ export function usePanelWidths(hasRight: boolean) {
 
   const sideRef = useRef(side);
   const rightRef = useRef(right);
+  const bottomRef = useRef(bottom);
   const hasRightRef = useRef(hasRight);
+  const portraitRef = useRef(portrait);
   sideRef.current = side;
   rightRef.current = right;
+  bottomRef.current = bottom;
   hasRightRef.current = hasRight;
+  portraitRef.current = portrait;
 
   useEffect(() => {
     const fit = () => {
       set('side', sideRef.current, false);
-      if (hasRightRef.current) set('right', rightRef.current, false);
+      if (!hasRightRef.current) return;
+      if (portraitRef.current) set('bottom', bottomRef.current, false);
+      else set('right', rightRef.current, false);
     };
     fit();
     window.addEventListener('resize', fit);
     return () => window.removeEventListener('resize', fit);
-  }, [set, hasRight]);
+  }, [set, hasRight, portrait]);
 
-  const style = { '--side-w': `${side}px`, '--right-w': `${right}px` } as React.CSSProperties;
-  return { bodyRef, style, side, right, set };
+  const style = { '--side-w': `${side}px`, '--right-w': `${right}px`, '--bottom-h': `${bottom}px` } as React.CSSProperties;
+  return { bodyRef, style, side, right, bottom, set };
 }
 
-/** 境目のつまみ。side は左パネルの右端、right は右パネルの左端に置く */
+/** 境目のつまみ。side は左パネルの右端、right は右パネルの左端、bottom は下のパネルの上端に置く */
 export function PanelHandle({ which, width, set }: { which: Which; width: number; set: (w: Which, v: number, save?: boolean) => void }) {
   const [drag, setDrag] = useState(false);
   const start = useRef<{ x: number; w: number } | null>(null);
+  const vertical = which === 'bottom';
+  /** つまみを動かした量から新しい大きさを出す(左は右へ、右と下は左・上へ動かすと大きくなる) */
+  const next = (s: { x: number; w: number }, e: PointerEvent) => {
+    const d = (vertical ? e.clientY : e.clientX) - s.x;
+    return which === 'side' ? s.w + d : s.w - d;
+  };
 
   useEffect(() => {
     if (!drag) return;
     const move = (e: PointerEvent) => {
       const s = start.current;
       if (!s) return;
-      const dx = e.clientX - s.x;
-      set(which, which === 'side' ? s.w + dx : s.w - dx, false);
+      set(which, next(s, e), false);
     };
     const up = (e: PointerEvent) => {
       const s = start.current;
-      if (s) {
-        const dx = e.clientX - s.x;
-        set(which, which === 'side' ? s.w + dx : s.w - dx, true);
-      }
+      if (s) set(which, next(s, e), true);
       start.current = null;
       setDrag(false);
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
-    document.body.classList.add('panel-resizing');
+    const cls = vertical ? ['panel-resizing', 'row-resizing'] : ['panel-resizing'];
+    document.body.classList.add(...cls);
     return () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
-      document.body.classList.remove('panel-resizing');
+      document.body.classList.remove(...cls);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drag, which, set]);
 
-  const label = which === 'side' ? 'セッション一覧の幅' : '右パネルの幅';
+  const label = which === 'side' ? 'セッション一覧の幅' : which === 'right' ? '右パネルの幅' : '下のパネルの高さ';
   return (
     <div
       className={`panel-handle ${which} ${drag ? 'dragging' : ''}`}
       role="separator"
-      aria-orientation="vertical"
+      aria-orientation={vertical ? 'horizontal' : 'vertical'}
       aria-label={label}
       aria-valuenow={width}
       tabIndex={0}
@@ -119,15 +144,15 @@ export function PanelHandle({ which, width, set }: { which: Which; width: number
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.preventDefault();
-        start.current = { x: e.clientX, w: width };
+        start.current = { x: vertical ? e.clientY : e.clientX, w: width };
         setDrag(true);
       }}
       onDoubleClick={() => set(which, DEF[which], true)}
       onKeyDown={(e) => {
-        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        const [dec, inc] = vertical ? ['ArrowDown', 'ArrowUp'] : which === 'side' ? ['ArrowLeft', 'ArrowRight'] : ['ArrowRight', 'ArrowLeft'];
+        if (e.key !== dec && e.key !== inc) return;
         e.preventDefault();
-        const d = (e.key === 'ArrowRight' ? 16 : -16) * (which === 'side' ? 1 : -1);
-        set(which, width + d, true);
+        set(which, width + (e.key === inc ? 16 : -16), true);
       }}
     />
   );

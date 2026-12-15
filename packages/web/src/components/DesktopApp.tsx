@@ -29,7 +29,7 @@ import { HomeScreen } from './Home';
 import { HistoryView } from './History';
 import { TOP_ORDER } from './TopBar';
 import { Overview } from './Overview';
-import { isMod } from '../util';
+import { isMod, useMediaQuery } from '../util';
 import { PanelHandle, SideSplitHandle, usePanelWidths } from './PanelResize';
 import { canPopout, closePopout, popoutSession, usePoppedOut } from '../popout';
 
@@ -333,16 +333,23 @@ export function DesktopApp() {
   // セッション以外(リポジトリ / PR / スキル / MCP)の表示中は右パネルを畳んで中央を広げる
   const wide = view !== 'session' && view !== 'game';
   const setTopView = useHub((s) => s.setTopView);
-  const panels = usePanelWidths(!wide);
+  // 縦長の画面(縦モニター)では右パネルをターミナルの下に置く
+  const portrait = useMediaQuery('(orientation: portrait)') && !wide;
+  const panels = usePanelWidths(!wide, portrait);
   const full = useTermFullFrame(view === 'session' && !!session?.managed && !poppedOut.includes(session.id));
 
   return (
     <div className={`desk ${full ? 'term-full' : ''}`}>
       {full && <TermFullExit />}
       <TopBar />
-      <div className={`desk-body ${wide ? 'wide' : ''}`} ref={panels.bodyRef} style={panels.style}>
+      <div className={`desk-body ${wide ? 'wide' : ''} ${portrait ? 'portrait' : ''}`} ref={panels.bodyRef} style={panels.style}>
         <PanelHandle which="side" width={panels.side} set={panels.set} />
-        {!wide && <PanelHandle which="right" width={panels.right} set={panels.set} />}
+        {!wide &&
+          (portrait ? (
+            <PanelHandle which="bottom" width={panels.bottom} set={panels.set} />
+          ) : (
+            <PanelHandle which="right" width={panels.right} set={panels.set} />
+          ))}
         <aside className="sidebar">
           <div className="side-head">
             <span className="side-head-title">セッション</span>
