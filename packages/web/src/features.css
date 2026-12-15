@@ -996,3 +996,72 @@ body:has(.slist.popping) {
     flex-basis: 100%;
   }
 }
+
+/* ---- 縦長の画面(縦モニター): 右パネルをターミナルの下に置く ---- */
+.desk-body.portrait {
+  grid-template-columns: var(--side-w, 296px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) var(--bottom-h, 340px);
+}
+.desk-body.portrait > .sidebar {
+  grid-column: 1;
+  grid-row: 1 / -1;
+}
+.desk-body.portrait > .center {
+  grid-column: 2;
+  grid-row: 1;
+}
+.desk-body.portrait > .rightpanel {
+  grid-column: 2;
+  grid-row: 2;
+  border-left: none;
+  border-top: 1px solid var(--border);
+}
+.panel-handle.bottom {
+  top: auto;
+  bottom: calc(var(--bottom-h, 340px) - 4px);
+  left: var(--side-w, 296px);
+  right: 0;
+  width: auto;
+  height: 8px;
+  cursor: row-resize;
+}
+.panel-handle.bottom::after {
+  top: 3px;
+  bottom: auto;
+  left: 0;
+  right: 0;
+  width: auto;
+  height: 2px;
+}
+.desk.term-full .desk-body.portrait {
+  grid-template-rows: minmax(0, 1fr) !important;
+}
+.desk.term-full .desk-body.portrait > .center {
+  grid-column: 1 / -1;
+  grid-row: 1 / -1;
+}
+
+/* ---- 幅が狭いとき(縦モニターなど)は上のバーを詰めて、右端の「+ 新規セッション」まで収める ---- */
+@media (min-width: 900px) and (max-width: 1280px) {
+  .topbar {
+    gap: 10px;
+    padding: 0 10px;
+  }
+  .topbar .view-toggle kbd,
+  .topbar .meter-bar,
+  .topbar .meter-reset {
+    display: none;
+  }
+  .topbar .meters {
+    gap: 8px;
+  }
+}
+@media (min-width: 900px) and (max-width: 1100px) {
+  .topbar {
+    gap: 6px;
+  }
+  .topbar .brand-name,
+  .topbar .mcp-sum-detail {
+    display: none;
+  }
+}

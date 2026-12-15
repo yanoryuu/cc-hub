@@ -120,7 +120,7 @@ export function McpSummary() {
         </>
       ) : data ? (
         <>
-          <span aria-hidden="true">{c.failed > 0 ? '✕' : c.needs_auth > 0 ? '!' : '✓'}</span> MCP {c.connected}/{c.total} 接続
+          <span aria-hidden="true">{c.failed > 0 ? '✕' : c.needs_auth > 0 ? '!' : '✓'}</span> MCP<span className="mcp-sum-detail"> {c.connected}/{c.total} 接続</span>
           {c.failed > 0 && <span className="mcp-sum-bad">失敗 {c.failed}</span>}
         </>
       ) : (

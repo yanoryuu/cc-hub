@@ -138,7 +138,7 @@ export function TopBar() {
     <header className="topbar">
       <div className="brand">
         <ConnDot />
-        CC Hub
+        <span className="brand-name">CC Hub</span>
       </div>
       <TopNav />
       <ViewToggle />
