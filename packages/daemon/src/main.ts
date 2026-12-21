@@ -62,6 +62,14 @@ function main(): void {
     sessions: () => sessions.all(),
   });
   const prs = new PrActions(repos, sessions, github);
+  // セッションが gh pr create したら、その PR のリポジトリを今すぐ取り直す(右の欄に早く出す)
+  sessions.onPrCreated = (sid) => {
+    const ref = sessions.info(sid)?.prRefs?.at(-1);
+    if (!ref) return;
+    const full = ref.slice(0, ref.lastIndexOf('#')).toLowerCase();
+    const repo = Object.values(repos.all()).find((r) => `${r.owner}/${r.name}`.toLowerCase() === full && r.status === 'ready');
+    if (repo) void github.poll(repo, true);
+  };
   const project = new ProjectService({ sessions, repos, github, gitStat });
   // プロジェクトの共通の指示: CC Hub が起動するセッションに --append-system-prompt-file で渡す
   const instructions = new InstructionsService(store, dir, config.claudePath);

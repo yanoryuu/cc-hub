@@ -18,6 +18,8 @@ import { prCheckoutError } from '../src/repo/manager';
 import { claudeProjectDir } from '../src/session/manager';
 import { parseLeftRight, parseShortstat, parseStatusV2 } from '../src/repo/gitstat';
 import { parseRefs } from '../src/repo/branches';
+import { createdPrRefs, mergePrRefs, PR_REFS_MAX } from '../src/session/prRefs';
+import { prRefOfUrl } from '../src/github/watcher';
 
 let passed = 0;
 function test(name: string, fn: () => void): void {
@@ -277,6 +279,34 @@ test('gh pr checkout の失敗: ブランチが別の worktree で使われて�
 test('会話の記録のフォルダ名(Claude Code と同じ規則)', () => {
   assert.equal(claudeProjectDir(String.raw`D:\WorkTree\TomsLands\wt-02`), 'D--WorkTree-TomsLands-wt-02');
   assert.equal(claudeProjectDir(String.raw`C:\Users\yanor\Desktop\ゼミ`), 'C--Users-yanor-Desktop---');
+});
+
+test('gh pr create の出力から作った PR を拾う(Bash / PowerShell)', () => {
+  const b = (tool: string, command: string, stdout: string) => ({ hook_event_name: 'PostToolUse', tool_name: tool, tool_input: { command }, tool_response: { stdout, stderr: '' } });
+  assert.deepEqual(createdPrRefs(b('Bash', 'git push -u origin feat/a && gh pr create --fill', 'https://github.com/yanoryuu/cc-hub/pull/42\n')), ['yanoryuu/cc-hub#42']);
+  assert.deepEqual(createdPrRefs(b('PowerShell', 'gh pr create -t x -b y', 'Creating pull request\nhttps://github.com/o/r.js/pull/7')), ['o/r.js#7']);
+  // pr create でないコマンドの出力にある URL は拾わない(gh pr view / list など)
+  assert.deepEqual(createdPrRefs(b('Bash', 'gh pr view 42 --web', 'https://github.com/o/r/pull/42')), []);
+  assert.deepEqual(createdPrRefs({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'gh pr create' } }), []);
+  assert.deepEqual(createdPrRefs({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: { command: 'gh pr create' }, tool_response: 'https://github.com/o/r/pull/1' }), []);
+});
+
+test('作った PR の一覧に足す(重複は後ろへ・上限)', () => {
+  assert.equal(mergePrRefs(undefined, []), null);
+  assert.deepEqual(mergePrRefs(undefined, ['o/r#1']), ['o/r#1']);
+  assert.equal(mergePrRefs(['o/r#1'], ['o/r#1']), null);
+  assert.deepEqual(mergePrRefs(['o/r#1', 'o/r#2'], ['o/r#3']), ['o/r#1', 'o/r#2', 'o/r#3']);
+  const many = Array.from({ length: PR_REFS_MAX }, (_, i) => `o/r#${i}`);
+  const next = mergePrRefs(many, ['o/r#999'])!;
+  assert.equal(next.length, PR_REFS_MAX);
+  assert.equal(next.at(-1), 'o/r#999');
+  assert.equal(next[0], 'o/r#1');
+});
+
+test('PR の URL → "owner/name#N"(小文字)', () => {
+  assert.equal(prRefOfUrl('https://github.com/YanoRyuu/CC-Hub/pull/12'), 'yanoryuu/cc-hub#12');
+  assert.equal(prRefOfUrl('https://github.com/o/r/issues/3'), null);
+  assert.equal(prRefOfUrl(''), null);
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

@@ -144,6 +144,11 @@ export interface SessionInfo {
   tokens?: SessionTokens | null;
   /** 「アプリを開く」ボタン(Unity エディタや自作ツールなど)。ユーザーか Claude(MCP の set_app_launcher)が登録する */
   launchers?: AppLauncher[];
+  /**
+   * このセッションが gh pr create で作った PR(PrInfo.id と同じ "owner/name#N"。古い順)。
+   * ブランチを切り替えて PR を何本か作ったときも、右の欄に全部出すのに使う
+   */
+  prRefs?: string[];
   /** Claude が MCP の preview_360 で送った 360 度の映像(新しい順、最大 PREVIEW360_MAX 件) */
   previews360?: Preview360[];
   /** 使っていないので CC Hub が自動で止めた(「再開」で続きから。作業ツリーは自動解放しない) */
@@ -1003,7 +1008,9 @@ export type ServerMessage =
 //   GET  /api/history/:id                                → {ok, entry: HistoryEntry, messages: HistoryMessage[]}(直近 200 件。サブエージェントは除く)
 //   GET  /api/sessions/:id/messages?limit=               → {ok, messages: HistoryMessage[]}(いまの会話の直近 limit 件(既定 200)。スマホのチャット表示用)
 //   POST /api/history/:id/open {target: 'hub' | 'terminal'}  → {ok, session}
-//          hub: CC Hub の PTY で claude --resume(その会話の cwd で。既に CC Hub 上にあれば takeover / restart と同じ扱い)
+//          hub: CC Hub の PTY で claude --resume(その会話の cwd で。既に CC Hub 上にあれば takeover / restart と同じ扱い)。
+//               プールの worktree で動いていた会話でブランチが残っていれば、空いている worktree にそのブランチを戻し
+//               (origin から fetch して早送りできれば取り込む)、そこで再開する(revive と同じ)
 //          terminal: 新しい PowerShell で claude --resume(handedOff のセッションとして一覧に載る)
 //   GET  /api/fs/dirs?path=<フォルダ>                    → {ok, path, parent, dirs: DirEntry[]}(path 省略時はドライブ一覧とホーム。隠しフォルダ・node_modules 等は除く)
 //   Electron(デスクトップ)では window.ccHub.pickFolder(): Promise<string | null> で Windows のフォルダ選択ダイアログを使う

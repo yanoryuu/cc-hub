@@ -311,6 +311,11 @@ async function handle(d: ServerDeps, req: http.IncomingMessage, res: http.Server
       const entry = historyEntry(id, hubIdFor);
       // transcript が無くても CC Hub 上のセッションなら開ける(/clear 直後など)
       if (!entry && !d.sessions.hubIdFor(id)) throw new HttpError(404, '会話が見つかりません');
+      // プールの worktree で動いていた会話は、残っているブランチを作業ツリーに戻して(origin から pull して)再開する
+      if (target === 'hub') {
+        const revived = d.repos.reviveForHistory(id, entry);
+        if (revived) return json(res, 200, { ok: true, session: revived });
+      }
       const session = await d.sessions.openHistory(id, target, { cwd: entry?.cwd ?? '', title: entry?.title ?? '' });
       return json(res, 200, { ok: true, session });
     }
