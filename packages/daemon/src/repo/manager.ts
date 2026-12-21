@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import type { RebaseResult, RegisterRepoRequest, ReleaseMode, RescanResult, RepoInfo, RepoKind, SessionInfo, StartSessionRequest, WorktreeInfo, WorktreeLocker, MainViewOpen, MainViewStatus } from '@cc-hub/shared';
+import type { HistoryEntry, RebaseResult, RegisterRepoRequest, ReleaseMode, RescanResult, RepoInfo, RepoKind, SessionInfo, StartSessionRequest, WorktreeInfo, WorktreeLocker, MainViewOpen, MainViewStatus } from '@cc-hub/shared';
 import { bus } from '../bus';
 import type { HubConfig } from '../config';
 import type { Store } from '../store/db';
@@ -582,6 +582,36 @@ export class RepoManager {
     return this.sessions.info(sessionId) ?? info;
   }
 
+  /**
+   * 履歴から開くとき、プールの worktree で動いていた会話ならブランチを作業ツリーに戻して再開する(revive)。
+   * - CC Hub にあるセッション: worktree を解放済みでブランチが残っていれば revive
+   * - CC Hub に無い会話: 会話の cwd がプールの worktree で、会話のブランチ(gitBranch)がわかれば、セッションとして登録して revive
+   * 当てはまらなければ null(呼び出し側はいつもどおり --resume で開く)
+   */
+  reviveForHistory(claudeId: string, entry: HistoryEntry | null): SessionInfo | null {
+    const hubId = this.sessions.hubIdFor(claudeId);
+    if (hubId) {
+      const info = this.sessions.info(hubId);
+      if (!info || !info.managed || !info.repoId || !info.worktreeId || !info.branch) return null;
+      if (this.sessions.isRunning(hubId)) return null;
+      const w = this.pool.get(info.worktreeId);
+      if (w && w.sessionId === info.id && w.state === 'assigned') return null; // まだ worktree を持っている → いつもの再開
+      return this.revive(hubId);
+    }
+    const branch = entry?.gitBranch?.trim();
+    if (!entry || !branch || branch === 'HEAD') return null;
+    const w = this.pool.list().find((x) => isInside(x.path, entry.cwd));
+    if (!w) return null;
+    const repo = this.repos.get(w.repoId);
+    if (!repo || branch === repo.defaultBranch) return null;
+    // 同じブランチのセッションが今その worktree を使っているなら、そこでいつもどおり開く
+    if (w.state === 'assigned' && w.sessionId && this.sessions.info(w.sessionId)?.branch === branch) return null;
+    const title = String(entry.title || '').replace(/\s+/g, ' ').trim();
+    const name = (title && !title.startsWith('(') ? title.slice(0, 40) : '') || branch;
+    this.sessions.adoptForRevive(claudeId, { name, cwd: entry.cwd, repoId: repo.id, worktreeId: w.id, branch });
+    return this.revive(claudeId.toLowerCase());
+  }
+
   private async prepareRevive(sid: string, repo: RepoInfo, branch: string, prevWt: string, prevCwd: string): Promise<void> {
     const base = baseOf(repo);
     try {
@@ -593,11 +623,19 @@ export class RepoManager {
         async (w, logFile) => {
           const used = await branchWorktree(base, branch);
           if (used && normPath(used) !== normPath(w.path)) throw new Error(`ブランチ ${branch} は別の作業ツリーで使われています: ${used}`);
+          // GitHub 側の最新を取ってくる(PR に後から積まれたコミットなど)。無ければ手元のブランチだけで続ける
+          this.sessions.progress(sid, `origin から ${branch} を取得しています…`);
+          await git(['-C', base, 'fetch', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { logFile, timeout: 5 * 60_000 });
           const local = (await git(['-C', base, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).code === 0;
+          const remote = (await git(['-C', base, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`])).code === 0;
           if (local) {
             await gitOk(['-C', w.path, 'switch', branch], { logFile });
+            if (remote) {
+              // 手元とずれていても壊さない: 早送りできるときだけ取り込む
+              const ff = await git(['-C', w.path, 'merge', '--ff-only', `origin/${branch}`], { logFile });
+              if (ff.code !== 0) this.sessions.progress(sid, `origin/${branch} と手元のブランチが分かれているため、取り込まずに手元のまま再開します`);
+            }
           } else {
-            const remote = (await git(['-C', base, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`])).code === 0;
             if (!remote) throw new Error(`ブランチ ${branch} が見つかりません(削除済みの可能性があります)`);
             await gitOk(['-C', w.path, 'switch', '-c', branch, '--track', `origin/${branch}`], { logFile });
           }

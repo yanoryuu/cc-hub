@@ -111,12 +111,25 @@ export function usePrGroups(): PrGroups {
 }
 
 /** セッションに紐付いた PR(sessionId 一致、なければ同じリポジトリ・ブランチ)。OPEN を優先し、なければ最新 */
-export function findSessionPr(prs: Record<string, PrInfo>, session: SessionInfo): PrInfo | null {
-  const list = Object.values(prs).filter(
+/** PR の URL を "owner/name#N"(小文字)にする。GitHub の PR の URL でなければ null */
+export function prRefOfUrl(url: string): string | null {
+  const m = /github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/i.exec(url || '');
+  return m ? `${m[1]}/${m[2]}#${m[3]}`.toLowerCase() : null;
+}
+
+/** セッションに紐付く PR を全部(紐付け済み・同じブランチ・このセッションが gh pr create で作ったもの) */
+function sessionPrList(prs: Record<string, PrInfo>, session: SessionInfo): PrInfo[] {
+  const refs = new Set((session.prRefs ?? []).map((r) => r.toLowerCase()));
+  return Object.values(prs).filter(
     (p) =>
       p.sessionId === session.id ||
-      (!!session.branch && !!session.repoId && p.repoId === session.repoId && p.headRefName === session.branch),
+      (!!session.branch && !!session.repoId && p.repoId === session.repoId && p.headRefName === session.branch) ||
+      (refs.size > 0 && refs.has(prRefOfUrl(p.url) ?? '')),
   );
+}
+
+export function findSessionPr(prs: Record<string, PrInfo>, session: SessionInfo): PrInfo | null {
+  const list = sessionPrList(prs, session);
   if (list.length === 0) return null;
   list.sort((a, b) => Number(b.state === 'OPEN') - Number(a.state === 'OPEN') || b.updatedAt - a.updatedAt);
   return list[0];
@@ -125,6 +138,34 @@ export function findSessionPr(prs: Record<string, PrInfo>, session: SessionInfo)
 export function useSessionPr(session: SessionInfo): PrInfo | null {
   const prs = useHub((s) => s.prs);
   return useMemo(() => findSessionPr(prs, session), [prs, session]);
+}
+
+export interface SessionPrs {
+  /** 新しい順(後から作った PR が上) */
+  list: PrInfo[];
+  /** このセッションが作ったが、PR 一覧に無いもの(CC Hub に登録していないリポジトリなど)。"owner/name#N" と URL */
+  others: { ref: string; url: string }[];
+}
+
+/** セッションの PR を全部、新しい順に。gh pr create で作った順を優先し、無ければ番号の大きい順 */
+export function findSessionPrs(prs: Record<string, PrInfo>, session: SessionInfo): SessionPrs {
+  const refs = (session.prRefs ?? []).map((r) => r.toLowerCase());
+  const order = (p: PrInfo) => refs.indexOf(prRefOfUrl(p.url) ?? '');
+  const list = sessionPrList(prs, session).sort((a, b) => order(b) - order(a) || b.updatedAt - a.updatedAt || b.number - a.number);
+  const known = new Set(list.map((p) => prRefOfUrl(p.url)));
+  const others = (session.prRefs ?? [])
+    .filter((r) => !known.has(r.toLowerCase()))
+    .reverse()
+    .map((ref) => {
+      const i = ref.lastIndexOf('#');
+      return { ref, url: `https://github.com/${ref.slice(0, i)}/pull/${ref.slice(i + 1)}` };
+    });
+  return { list, others };
+}
+
+export function useSessionPrs(session: SessionInfo): SessionPrs {
+  const prs = useHub((s) => s.prs);
+  return useMemo(() => findSessionPrs(prs, session), [prs, session]);
 }
 
 /**

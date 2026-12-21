@@ -55,6 +55,7 @@ import { approvalKeys, detectApproval, detectInputPrompt, stabilizeApproval, typ
 import { buildTerminalArgv, launchTerminal, terminalEnv, type TerminalSpec } from './terminal';
 import { expandCommand, normalizeLaunchers, removeLauncher, spawnDetached, unityMessage, upsertLauncher } from './launchers';
 import { launchUnity } from '../unity/launcher';
+import { createdPrRefs, mergePrRefs } from './prRefs';
 
 const DEFAULT_COLS = 120;
 const DEFAULT_ROWS = 32;
@@ -134,6 +135,8 @@ export class SessionManager {
   private readonly aliases = new Map<string, string>();
   private shuttingDown = false;
   private repoHooks: RepoHooks | null = null;
+  /** セッションが PR を作ったとき(PR 一覧を早めに取り直すのに使う) */
+  onPrCreated: ((sessionId: string) => void) | null = null;
   /** プロジェクトの共通の指示ファイル(--append-system-prompt-file に渡す)。無ければ null */
   private instructionsFor: ((info: SessionInfo) => string | null) | null = null;
   /** cwd → 登録リポジトリ(linkedDirs の中なら)。RepoManager が設定する */
@@ -451,6 +454,14 @@ export class SessionManager {
       task: r.task ?? null,
       launchModel: r.launch_model ?? null,
     });
+    if (r.prs_json) {
+      try {
+        const l = JSON.parse(r.prs_json);
+        if (Array.isArray(l) && l.length) info.prRefs = l.filter((x) => typeof x === 'string');
+      } catch {
+        /* 壊れていたら無し */
+      }
+    }
     if (r.launchers_json) {
       try {
         const l = JSON.parse(r.launchers_json);
@@ -644,6 +655,22 @@ export class SessionManager {
     e.info.lastMessage = `復活できませんでした: ${message}`.slice(0, 200);
     this.markEnded(e, 'stopped', null);
     this.touch(e);
+  }
+
+  /**
+   * CC Hub の一覧に無い履歴の会話を、プールの worktree のセッションとして登録する(続けて RepoManager.revive で復活させる)。
+   * 状態は停止中。worktreeId は会話が動いていた worktree(なるべく同じ場所に戻すため)
+   */
+  adoptForRevive(claudeId: string, o: { name: string; cwd: string; repoId: string; worktreeId: string; branch: string }): SessionInfo {
+    if (!UUID_RE.test(claudeId)) throw new HttpError(400, 'session_id が不正です');
+    if (this.lookup(claudeId)) throw new HttpError(409, '既に CC Hub にあるセッションです');
+    const info = this.blankInfo(claudeId.toLowerCase(), o.name, o.cwd, true);
+    Object.assign(info, { repoId: o.repoId, worktreeId: o.worktreeId, branch: o.branch, status: 'stopped' as SessionStatus });
+    const e = this.newEntry(info);
+    e.endedAt = Date.now();
+    this.sessions.set(info.id, e);
+    this.touch(e);
+    return { ...info };
   }
 
   /** worktree を解放した後の SessionInfo 更新(worktreeId は履歴として残す) */
@@ -1380,6 +1407,13 @@ export class SessionManager {
     // バックグラウンド待機中に最後のエージェントが終わったら、少し待っても再開しなければ「入力待ち」にする
     if (ev === 'SubagentStop' && info.currentTool?.name === '待機' && this.agents.runningCount(info.id) === 0) {
       this.settleWaiting(e, BG_SETTLE_MS);
+    }
+
+    // gh pr create で作った PR を覚えておく(ブランチを変えて何本作っても右の欄に全部出す)
+    const prRefs = mergePrRefs(info.prRefs, createdPrRefs(b));
+    if (prRefs) {
+      info.prRefs = prRefs;
+      this.onPrCreated?.(info.id);
     }
 
     // managed で PTY が無い(終了済み)なら状態は PTY 側の判定を優先する

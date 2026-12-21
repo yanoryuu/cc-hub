@@ -1065,3 +1065,16 @@ body:has(.slist.popping) {
     display: none;
   }
 }
+
+/* ---- 右の欄: セッションの PR を何本も並べる ---- */
+.git-pr + .git-pr {
+  margin-top: 8px;
+}
+.git-pr-count {
+  margin-top: 8px;
+}
+.git-pr-branch {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

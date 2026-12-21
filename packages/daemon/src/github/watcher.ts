@@ -250,6 +250,16 @@ export class GitHubWatcher {
         .sort((a, b) => b.lastEventAt - a.lastEventAt)[0];
       sessionId = s?.id ?? null;
     }
+    // ブランチが一致しなくても、gh pr create でこの PR を作ったセッションがあればそれに紐付ける
+    if (!sessionId) {
+      const ref = prRefOfUrl(p.url);
+      const s = ref
+        ? Object.values(this.d.sessions())
+            .filter((x) => x.prRefs?.some((r) => r.toLowerCase() === ref))
+            .sort((a, b) => b.lastEventAt - a.lastEventAt)[0]
+        : undefined;
+      sessionId = s?.id ?? null;
+    }
     return { ...p, worktreeId: wt?.id ?? null, sessionId };
   }
 
@@ -271,4 +281,10 @@ export class GitHubWatcher {
     }
     this.rts.delete(repoId);
   }
+}
+
+/** PR の URL を "owner/name#N"(小文字)にする。GitHub の PR の URL でなければ null */
+export function prRefOfUrl(url: string): string | null {
+  const m = /github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/i.exec(url || '');
+  return m ? `${m[1]}/${m[2]}#${m[3]}`.toLowerCase() : null;
 }
