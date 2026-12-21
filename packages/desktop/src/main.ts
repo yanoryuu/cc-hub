@@ -13,6 +13,7 @@ import * as http from 'node:http';
 import WebSocket from 'ws';
 import type { NotifyEvent } from '@cc-hub/shared';
 import { runSetup, setupDone, type SetupPaths, type SetupResult } from './setup';
+import { brewPath, fetchReleases, openBrewUpgrade, pickUpdate, readState, runWindowsInstaller, writeState, type UpdateInfo } from './updater';
 
 const DEFAULT_PORT = 7861;
 const dataDir = process.env.CC_HUB_DATA_DIR || path.join(process.env.APPDATA || app.getPath('appData'), 'cc-hub');
@@ -166,6 +167,123 @@ async function restartIfOutdated(): Promise<void> {
   restartRequestedFor = running;
   fs.appendFileSync(logPath, `[desktop] デーモン ${running} がアプリ ${app.getVersion()} と違うので、作業が終わったら再起動します\n`);
   await apiJson('POST', '/api/restart', { when: 'idle', build: false });
+}
+
+// ---- アップデートの確認(インストール版) ----
+/** 開発版で確かめるとき: CC_HUB_UPDATE_CHECK=1 で確認を動かし、CC_HUB_FAKE_VERSION で今の版を偽る */
+const forceUpdateCheck = process.env.CC_HUB_UPDATE_CHECK === '1';
+const updateEnabled = (app.isPackaged && !isolated) || forceUpdateCheck;
+const currentVersion = (): string => process.env.CC_HUB_FAKE_VERSION || app.getVersion();
+const updateStatePath = (): string => path.join(app.getPath('userData'), 'update.json');
+let updateBusy = false;
+
+/** CC Hub で動いているセッションの数(アップデートで止まるもの) */
+async function liveSessionCount(): Promise<number> {
+  const st = await apiJson<{ state?: { sessions?: Record<string, { managed?: boolean; status?: string }> } }>('GET', '/api/state');
+  const list = Object.values(st?.state?.sessions ?? {});
+  return list.filter((s) => s.managed && ['starting', 'running', 'awaiting_approval', 'awaiting_input', 'idle'].includes(String(s.status))).length;
+}
+
+function logUpdate(text: string): void {
+  try { fs.appendFileSync(logPath, `[desktop] アップデート: ${text}\n`); } catch { /* 無視 */ }
+}
+
+/**
+ * GitHub Release に新しい版があればアップデートするか聞く。
+ * manual = トレイの「アップデートを確認」から(スキップした版も聞く・最新なら最新と伝える・失敗も伝える)
+ */
+async function checkForUpdates(manual: boolean): Promise<void> {
+  if (updateBusy) return;
+  updateBusy = true;
+  try {
+    let u: UpdateInfo | null;
+    try {
+      u = pickUpdate(await fetchReleases(), process.platform, process.arch, currentVersion());
+    } catch (e) {
+      logUpdate(`確認に失敗: ${(e as Error).message}`);
+      if (manual) await messageBox({ type: 'warning', title: 'CC Hub', message: 'アップデートを確認できませんでした', detail: (e as Error).message });
+      return;
+    }
+    if (!u) {
+      logUpdate(`最新です(${currentVersion()})`);
+      if (manual) await messageBox({ type: 'info', title: 'CC Hub', message: `CC Hub は最新です(${currentVersion()})` });
+      return;
+    }
+    const state = readState(updateStatePath());
+    if (!manual && state.skipped === u.version) {
+      logUpdate(`${u.version} はスキップする設定なので聞きません`);
+      return;
+    }
+    logUpdate(`${u.version} があります(今は ${currentVersion()})`);
+    const live = await liveSessionCount();
+    const mac = process.platform === 'darwin';
+    const how = mac
+      ? brewPath()
+        ? 'ターミナルを開いて Homebrew で入れ替えます(brew upgrade --cask cc-hub)。'
+        : '新しい版の dmg をブラウザでダウンロードします。'
+      : '新しい版のインストーラーをダウンロードして実行します。CC Hub はいったん終了し、入れ替えが終わると起動し直します。';
+    const warn = live > 0 ? `\n\n動いているセッションが ${live} 件あります。入れ替えのときにデーモンが止まるので、セッションも止まります(会話は後から再開できます)。` : '';
+    const notes = u.notes ? `\n\n${u.notes.slice(0, 600)}${u.notes.length > 600 ? '…' : ''}` : '';
+    const r = await messageBox({
+      type: 'info',
+      title: 'CC Hub のアップデート',
+      message: `CC Hub ${u.version} が出ています(今は ${currentVersion()})。アップデートしますか?`,
+      detail: `${how}${warn}${notes}`,
+      buttons: ['アップデートする', 'あとで', 'この版をスキップ'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (r.response === 2) {
+      writeState(updateStatePath(), { ...state, skipped: u.version });
+      logUpdate(`${u.version} をスキップ`);
+      return;
+    }
+    if (r.response !== 0) return;
+    if (state.skipped) writeState(updateStatePath(), { ...state, skipped: undefined });
+    await applyUpdate(u);
+  } finally {
+    updateBusy = false;
+  }
+}
+
+async function applyUpdate(u: UpdateInfo): Promise<void> {
+  if (process.platform === 'darwin') {
+    const brew = brewPath();
+    if (brew) {
+      logUpdate(`brew upgrade で ${u.version} に入れ替えます`);
+      openBrewUpgrade(brew);
+      await messageBox({ type: 'info', title: 'CC Hub', message: 'ターミナルでアップデートしています', detail: '終わると CC Hub が新しい版で開きます。' });
+    } else if (u.asset) {
+      logUpdate(`dmg をブラウザで開きます: ${u.asset.browser_download_url}`);
+      void shell.openExternal(u.asset.browser_download_url);
+    } else {
+      void shell.openExternal(u.page);
+    }
+    return;
+  }
+  try {
+    logUpdate(`${u.version} のインストーラーをダウンロードします`);
+    tray?.setToolTip('CC Hub: アップデートをダウンロード中…');
+    await runWindowsInstaller(u, (p) => win?.setProgressBar(p));
+    logUpdate('インストーラーを起動しました。アプリを終了します');
+    quitting = true;
+    app.quit();
+  } catch (e) {
+    win?.setProgressBar(-1);
+    tray?.setToolTip('CC Hub');
+    logUpdate(`入れ替えに失敗: ${(e as Error).message}`);
+    const r = await messageBox({
+      type: 'error',
+      title: 'CC Hub',
+      message: 'アップデートをダウンロードできませんでした',
+      detail: `${(e as Error).message}\n\nリリースのページから手動で入れ替えられます。`,
+      buttons: ['リリースのページを開く', '閉じる'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (r.response === 0) void shell.openExternal(u.page);
+  }
 }
 
 // ---- インストール版 ----
@@ -411,6 +529,7 @@ function createTray(): void {
     { label: '表示', click: showWindow },
     { label: '再読み込み', click: () => { showWindow(); void load(); } },
     { label: 'デーモンのログを開く', click: () => { void shell.openPath(logPath); } },
+    ...(updateEnabled ? [{ label: 'アップデートを確認', click: () => { void checkForUpdates(true); } }] : []),
     ...(app.isPackaged && !isolated
       ? [{ label: 'ログイン時に起動', type: 'checkbox' as const, checked: loginItemEnabled(), click: (i: Electron.MenuItem) => setLoginItem(i.checked) }]
       : []),
@@ -528,6 +647,8 @@ if (!app.requestSingleInstanceLock()) {
     }
     createWindow();
     createTray();
+    // 起動して少し落ち着いてから確認する(ログイン時の起動の直後に回線が無いこともある)
+    if (updateEnabled) setTimeout(() => void checkForUpdates(false), forceUpdateCheck ? 3_000 : 20_000);
     globalShortcut.register(IS_MAC ? 'Command+Shift+Space' : 'Control+Shift+Space', toggleWindow);
   });
   app.on('before-quit', () => { quitting = true; });
