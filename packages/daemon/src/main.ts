@@ -41,7 +41,7 @@ import { IntegrationEvents } from './integration/events';
 import { IntegrationOwners } from './integration/owners';
 import { computeGitStat } from './repo/gitstat';
 
-const VERSION = '0.2.11';
+const VERSION = '0.2.12';
 
 function main(): void {
   // macOS: アプリから起動したときの短い PATH を補い、git の GitHub 認証を gh に任せる(子プロセスにも効く)
