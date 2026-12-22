@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   本番に反映し(scripts\deploy.ps1)、デスクトップアプリ(リポジトリから動かしている Electron)を起動し直す。
 
