@@ -12,6 +12,22 @@ import { onTerm } from '../termBus';
 import { subscribe } from '../ws';
 import { sessionApi } from '../api';
 import { isMod } from '../util';
+import { copyByTextarea, copyText } from '../clipboard';
+
+/** ターミナルの中身を文字にする(折り返した行はつなぐ。末尾の空行は落とす) */
+function bufferText(term: Terminal): string {
+  const buf = term.buffer.active;
+  const out: string[] = [];
+  for (let i = 0; i < buf.length; i++) {
+    const line = buf.getLine(i);
+    if (!line) continue;
+    const s = line.translateToString(true);
+    if (line.isWrapped && out.length > 0) out[out.length - 1] += s;
+    else out.push(s);
+  }
+  while (out.length > 0 && out[out.length - 1].trim() === '') out.pop();
+  return out.join('\n');
+}
 
 /** リンクを新しいタブで開く(デスクトップ版は既定のブラウザで開く) */
 function openLink(url: string): void {
@@ -78,6 +94,20 @@ export const TerminalView = forwardRef<TerminalHandle, Props>(function TerminalV
   const interactiveRef = useRef(interactive);
   interactiveRef.current = interactive;
   const [showBottomBtn, setShowBottomBtn] = useState(false);
+  // コピーの結果の表示(ok / ng)。数秒で消す
+  const [copied, setCopied] = useState<'ok' | 'ng' | null>(null);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout>>();
+  const flashCopied = (ok: boolean) => {
+    setCopied(ok ? 'ok' : 'ng');
+    clearTimeout(copiedTimer.current);
+    copiedTimer.current = setTimeout(() => setCopied(null), ok ? 1500 : 4000);
+  };
+  // 文字で表示して選ぶ画面(スマホなど、ターミナルの上で文字を選べないとき)
+  const [textView, setTextView] = useState<string | null>(null);
+  const textRef = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    if (textView !== null && textRef.current) textRef.current.scrollTop = textRef.current.scrollHeight;
+  }, [textView]);
   /** 直近の fit / リサイズ要求(外部から呼べるように ref に置く) */
   const fitNowRef = useRef<(force: boolean) => void>(() => {});
 
@@ -137,8 +167,65 @@ export const TerminalView = forwardRef<TerminalHandle, Props>(function TerminalV
     term.attachCustomKeyEventHandler((e) => {
       if (isMod(e) && !e.altKey && /^[0-9]$/.test(e.key)) return false;
       if (isMod(e) && e.shiftKey && (e.key === 'A' || e.key === 'a')) return false;
+      // コピー: 選択があれば Ctrl+C / ⌘C / Ctrl+Shift+C / Ctrl+Insert でコピーする(Claude Code に中断を送らない)。
+      // 選択が無い Ctrl+C はこれまでどおり中断として送る
+      const k = e.key.toLowerCase();
+      const copyKey = (isMod(e) && !e.altKey && k === 'c') || (e.ctrlKey && k === 'insert');
+      if (copyKey && term.hasSelection()) {
+        if (e.type === 'keydown') {
+          e.preventDefault();
+          copySelection();
+        }
+        return false;
+      }
+      if (e.ctrlKey && e.shiftKey && k === 'c') return false;
       return true;
     });
+
+    const copySelection = () => {
+      const text = term.getSelection();
+      if (!text) return;
+      void copyText(text).then((ok) => {
+        flashCopied(ok);
+        if (ok) term.clearSelection();
+      });
+    };
+
+    // Claude Code はマウスの操作を受け取るので、そのままドラッグしても文字を選べない。
+    // 左ボタンのドラッグは Shift を押したことにして、いつでも文字を選べるようにする(ホイールのスクロールはそのまま)
+    const onMouseDownCapture = (e: MouseEvent) => {
+      if (!e.isTrusted || e.button !== 0 || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (term.modes.mouseTrackingMode === 'none') return;
+      if (!(e.target instanceof Element) || !e.target.closest('.xterm-screen')) return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      term.clearSelection(); // Shift+クリックは「選択を広げる」になるので、前の選択を消しておく
+      e.target.dispatchEvent(
+        new MouseEvent('mousedown', {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          view: window,
+          detail: e.detail,
+          screenX: e.screenX,
+          screenY: e.screenY,
+          clientX: e.clientX,
+          clientY: e.clientY,
+          button: 0,
+          buttons: e.buttons,
+          shiftKey: true,
+        }),
+      );
+      term.focus();
+    };
+    host.addEventListener('mousedown', onMouseDownCapture, { capture: true });
+    // 選択しているときの右クリックはコピー(Windows Terminal と同じ)
+    const onContextMenu = (e: MouseEvent) => {
+      if (!term.hasSelection()) return;
+      e.preventDefault();
+      copySelection();
+    };
+    host.addEventListener('contextmenu', onContextMenu);
 
     const dataSub = term.onData((d) => sendInput(d));
     const updateBtn = () => {
@@ -258,6 +345,8 @@ export const TerminalView = forwardRef<TerminalHandle, Props>(function TerminalV
     wrap.addEventListener('touchend', onTouchEnd, { passive: true, capture: true });
 
     return () => {
+      host.removeEventListener('mousedown', onMouseDownCapture, { capture: true });
+      host.removeEventListener('contextmenu', onContextMenu);
       unsub();
       offTerm();
       ro.disconnect();
@@ -289,9 +378,48 @@ export const TerminalView = forwardRef<TerminalHandle, Props>(function TerminalV
     requestAnimationFrame(() => fitNowRef.current(false));
   }, [fontSize]);
 
+  const copySelected = () => {
+    // 文字の画面で選んだ部分(無ければ全部)をコピー。安全でないページでも動くよう同期の方法を先に使う
+    const sel = window.getSelection()?.toString() ?? '';
+    const text = sel || textView || '';
+    const ok = copyByTextarea(text);
+    if (ok) flashCopied(true);
+    else void copyText(text).then(flashCopied);
+  };
+
   return (
     <div className="term-wrap" ref={wrapRef}>
       <div className="term-host" ref={hostRef} />
+      <button
+        className="term-text-btn"
+        title="ターミナルの文字を選んでコピーする画面を開く(ドラッグでも選べます。選んで Ctrl+C か右クリックでコピー)"
+        aria-label="文字を選んでコピー"
+        onClick={() => termRef.current && setTextView(bufferText(termRef.current))}
+      >
+        ⧉ 文字を選ぶ
+      </button>
+      {copied && (
+        <div className={`term-copied ${copied}`} role="status">
+          {copied === 'ok' ? 'コピーしました' : 'コピーできませんでした。「文字を選ぶ」から選んでコピーしてください'}
+        </div>
+      )}
+      {textView !== null && (
+        <div className="term-textview" role="dialog" aria-label="ターミナルの文字">
+          <div className="term-textview-bar">
+            <span className="term-textview-hint">選んでコピーできます(選ばずに押すと全部)</span>
+            <span className="spacer" />
+            <button className="btn sm" onClick={copySelected}>
+              コピー
+            </button>
+            <button className="btn sm ghost" onClick={() => setTextView(null)}>
+              閉じる
+            </button>
+          </div>
+          <pre className="term-textview-body" ref={textRef}>
+            {textView}
+          </pre>
+        </div>
+      )}
       {showBottomBtn && (
         <button
           className="term-bottom-btn"
