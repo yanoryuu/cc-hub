@@ -8,6 +8,7 @@ import type { SessionManager } from '../session/manager';
 import type { ShellManager } from '../shell/manager';
 import type { SessionDrafts } from '../session/drafts';
 import type { FolderProjects } from '../project/folders';
+import type { SessionGroups } from '../project/groups';
 import type { RepoManager } from '../repo/manager';
 import type { GitHubWatcher } from '../github/watcher';
 import type { PrActions } from '../github/actions';
@@ -85,6 +86,8 @@ export interface ServerDeps {
   shells: ShellManager;
   drafts: SessionDrafts;
   folders: FolderProjects;
+  /** プロジェクトの中のセッションのグループ */
+  sessionGroups: SessionGroups;
   repos: RepoManager;
   github: GitHubWatcher;
   prs: PrActions;
@@ -701,6 +704,8 @@ async function handle(d: ServerDeps, req: http.IncomingMessage, res: http.Server
   if (p === '/api/modes/reset' && method === 'POST') return json(res, 200, { ok: true, modes: d.sessions.modes.reset() });
 
   // フォルダのプロジェクト(Git なしでもよい)
+  if (p === '/api/session-groups' && method === 'GET') return json(res, 200, { ok: true, groups: d.sessionGroups.all() });
+  if (p === '/api/session-groups' && method === 'POST') return json(res, 200, { ok: true, groups: d.sessionGroups.apply(await readBody(req)) });
   if (p === '/api/folders' && method === 'GET') return json(res, 200, { ok: true, folders: d.folders.list() });
   if (p === '/api/folders' && method === 'POST') return json(res, 200, { ok: true, folders: d.folders.add((await readBody(req)).path) });
   if (p === '/api/folders/remove' && method === 'POST') return json(res, 200, { ok: true, folders: d.folders.remove((await readBody(req)).path) });

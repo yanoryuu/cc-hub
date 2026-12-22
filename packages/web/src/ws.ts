@@ -87,6 +87,9 @@ function handle(msg: ServerMessage): void {
     case 'shell.remove':
       st.removeShell(msg.id);
       break;
+    case 'groups':
+      st.setSessionGroups(msg.groups);
+      break;
     case 'term.snapshot':
       emitTerm(msg.sid, { t: 'snapshot', data: msg.data, cols: msg.cols, rows: msg.rows });
       break;

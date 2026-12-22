@@ -2,7 +2,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CreateRepoRequest, NewRepoInspect, RegisterRepoRequest, RepoInfo, WorktreeInfo } from '@cc-hub/shared';
 import { errText, isConflict, pick, repoApi, type RepoPatch } from '../api';
-import { useHub } from '../store';
+import { applyProjectOrder, projectOrderKey, useHub } from '../store';
+import { PROJECT_CFG, reorderProjects, useRowReorder } from './SessionList';
 import { KIND_INSTALL_HINT, KIND_LABEL, needsRelease, useRepoList, useWorktreesByRepo } from '../repo';
 import { baseName, fmtDate } from '../util';
 import { fmtSize, normPath } from '../project';
@@ -43,6 +44,24 @@ export function SidebarRepos() {
   const projectId = deskView === 'project' ? project?.repoId ?? null : null;
   const projectCwd = deskView === 'project' && !project?.repoId ? project?.cwd ?? null : null;
   const [removing, setRemoving] = useState<RepoInfo | null>(null);
+  const order = useHub((s) => s.sortOpts.projects);
+  const setOpts = useHub((s) => s.setSortOpts);
+  // リポジトリとフォルダをひとつの並びにする(ドラッグで並べ替えた順。無ければリポジトリ → フォルダ)
+  const items = applyProjectOrder(
+    [
+      ...repos.map((r) => ({ key: projectOrderKey(r.id, null), repo: r, folder: null })),
+      ...folders.map((f) => ({ key: projectOrderKey(null, f.path), repo: null, folder: f })),
+    ],
+    (x) => x.key,
+    order,
+  );
+  const { drag, onPointerDown } = useRowReorder((id, drop) => {
+    setOpts({ projects: reorderProjects(order, items.map((x) => x.key), id, drop) });
+  }, PROJECT_CFG);
+  const dragCls = (key: string) =>
+    `pdrag ${drag?.id === key ? 'dragging' : ''} ${
+      drag?.drop?.id === key && drag.id !== key ? (drag.drop.after ? 'drop-after' : 'drop-before') : ''
+    }`;
   return (
     <section className="side-repos" aria-label="プロジェクト">
       <div className="side-repos-head">
@@ -57,14 +76,14 @@ export function SidebarRepos() {
           ＋ 追加
         </button>
       </div>
-      <div className="side-repos-list">
+      <div className={`side-repos-list ${drag ? 'reordering' : ''}`} onPointerDown={onPointerDown}>
         {repos.length === 0 && folders.length === 0 ? (
           <button className="side-repo empty-row" onClick={() => setClone(true)}>
             まだありません — 「＋ 追加」で GitHub のリポジトリかフォルダを追加
           </button>
         ) : (
-          repos.map((r) => (
-            <div key={r.id} className={`side-repo-row ${projectId === r.id ? 'active' : ''}`}>
+          items.map(({ key, repo: r, folder: f }) => r ? (
+            <div key={key} className={`side-repo-row ${projectId === r.id ? 'active' : ''} ${dragCls(key)}`} data-pkey={key} data-gkey="projects">
               <button
                 className={`side-repo ${projectId === r.id ? 'active' : ''} ${r.error ? 'has-error' : ''}`}
                 onClick={() => openProject({ repoId: r.id })}
@@ -81,12 +100,10 @@ export function SidebarRepos() {
                 ×
               </button>
             </div>
-          ))
-        )}
-        {folders.map((f) => {
+          ) : f ? (() => {
           const on = !!projectCwd && normPath(projectCwd) === normPath(f.path);
           return (
-            <div key={f.path} className={`side-repo-row ${on ? 'active' : ''}`}>
+            <div key={key} className={`side-repo-row ${on ? 'active' : ''} ${dragCls(key)}`} data-pkey={key} data-gkey="projects">
               <button
                 className={`side-repo ${on ? 'active' : ''}`}
                 onClick={() => openProject({ cwd: f.path })}
@@ -110,7 +127,8 @@ export function SidebarRepos() {
               </button>
             </div>
           );
-        })}
+          })() : null)
+        )}
       </div>
       {removing && (
         <UnregisterModal

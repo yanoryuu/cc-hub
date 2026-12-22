@@ -313,7 +313,7 @@ export function DesktopApp() {
       }
       if (/^[1-9]$/.test(e.key) && !e.shiftKey) {
         const st = useHub.getState();
-        const s = orderedSessions(st.sessions, st.repos, st.worktrees, st.sortOpts)[parseInt(e.key, 10) - 1];
+        const s = orderedSessions(st.sessions, st.repos, st.worktrees, st.sortOpts, st.sessionGroups)[parseInt(e.key, 10) - 1];
         if (s) {
           e.preventDefault();
           e.stopPropagation();
