@@ -650,7 +650,32 @@ export interface HubState {
   daemon: { version: string; startedAt: number; port: number };
   /** CC Hub から開いた PowerShell(デーモンを再起動すると消える) */
   shells?: Record<string, ShellInfo>;
+  /** プロジェクトの中のセッションのグループ(どの端末でも同じ)。key = プロジェクトのキー(repo:ID / cwd:パス) */
+  sessionGroups?: SessionGroupMap;
 }
+
+/** プロジェクトの中のセッションのグループ */
+export interface ProjectSessionGroups {
+  /** グループの名前(表示の順) */
+  groups: string[];
+  /** セッション ID → グループの名前(どのグループにも入っていないセッションは無い) */
+  members: Record<string, string>;
+}
+/** key = プロジェクトのキー。リポジトリは repo:ID、フォルダは cwd:<区切りを \\ にそろえて小文字にしたパス> */
+export type SessionGroupMap = Record<string, ProjectSessionGroups>;
+
+/**
+ * POST /api/session-groups の操作。
+ *   create: グループを作る / rename: 名前を変える / delete: グループを消す(中のセッションはグループの外へ)
+ *   assign: セッションをグループに入れる(name が null ならグループから外す。無い名前ならグループも作る)
+ *   reorder: グループの並びを変える(書かなかったグループは後ろ)
+ */
+export type SessionGroupOp =
+  | { op: 'create'; project: string; name: string }
+  | { op: 'rename'; project: string; name: string; to: string }
+  | { op: 'delete'; project: string; name: string }
+  | { op: 'assign'; project: string; session: string; name: string | null }
+  | { op: 'reorder'; project: string; groups: string[] };
 
 /** 新規セッションの下書き(デーモンに保存。どの端末からも開ける) */
 export interface SessionDraft {
@@ -989,6 +1014,7 @@ export type ServerMessage =
   | { t: 'deploy.upsert'; deploy: DeployJob }
   | { t: 'shell.upsert'; shell: ShellInfo }
   | { t: 'shell.remove'; id: string }
+  | { t: 'groups'; groups: SessionGroupMap }
   | { t: 'term.snapshot'; sid: string; data: string; cols: number; rows: number }
   | { t: 'term.data'; sid: string; data: string }
   | { t: 'term.resize'; sid: string; cols: number; rows: number }

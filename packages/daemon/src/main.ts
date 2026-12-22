@@ -20,6 +20,8 @@ import { WsHub } from './api/ws';
 import { ShellManager } from './shell/manager';
 import { SessionDrafts } from './session/drafts';
 import { FolderProjects } from './project/folders';
+import { SessionGroups } from './project/groups';
+import { bus } from './bus';
 import { stopCapture } from './game/capture';
 import { secrets } from './dpapi';
 import { IS_WIN, fixMacPath, useGhForGitAuth } from './platform';
@@ -137,6 +139,7 @@ function main(): void {
   // ほかの端末から開く PowerShell(Claude は動かさない端末)
   const shells = new ShellManager();
 
+  const sessionGroups = new SessionGroups(store, (groups) => bus.state({ t: 'groups', groups }));
   const getState = (): HubState => ({
     sessions: sessions.all(),
     agents: agents.all(),
@@ -148,6 +151,7 @@ function main(): void {
     usage: usage.usage,
     daemon: { version: VERSION, startedAt, port: config.port },
     shells: shells.list(),
+    sessionGroups: sessionGroups.all(),
   });
 
   const folders = new FolderProjects(store);
@@ -185,6 +189,7 @@ function main(): void {
     shells,
     drafts: new SessionDrafts(store),
     folders,
+    sessionGroups,
     repos,
     github,
     prs,

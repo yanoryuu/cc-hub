@@ -1,6 +1,6 @@
 // アプリ全体の状態(zustand)。デーモンが唯一の正なので、ここはその写し + UI 状態だけ。
 import { create } from 'zustand';
-import type { AgentNode, DeployJob, HubState, NotifyEvent, PrInfo, RepoInfo, ServerInfo, SessionInfo, ShellInfo, SessionStatus, Usage, WorktreeInfo } from '@cc-hub/shared';
+import type { AgentNode, DeployJob, HubState, NotifyEvent, PrInfo, RepoInfo, ServerInfo, SessionGroupMap, SessionInfo, ShellInfo, SessionStatus, Usage, WorktreeInfo } from '@cc-hub/shared';
 import { resolveNotifyPr } from './pr';
 import { readLocal, writeLocal } from './util';
 
@@ -34,6 +34,23 @@ export interface SortOptions {
   group: boolean;
   /** 手動の並び(セッション ID の順。sort が 'manual' のときに使う。一覧に無い新しいセッションは後ろ) */
   order?: string[];
+  /** プロジェクトの並び(projectOrderKey の順。ドラッグで並べ替えたとき。無いものは後ろ) */
+  projects?: string[];
+}
+
+/** プロジェクトの並び替えのキー(リポジトリは repo:ID、フォルダは cwd:正規化したパス) */
+export function projectOrderKey(repoId: string | null | undefined, cwd: string | null | undefined): string {
+  return repoId ? `repo:${repoId}` : `cwd:${(cwd ?? '').replace(/[\\/]+/g, '\\').replace(/\\$/, '').toLowerCase()}`;
+}
+
+/** order(キーの並び)に合わせて並べる。order に無いものは今の順のまま後ろに置く */
+export function applyProjectOrder<T>(items: readonly T[], keyOf: (x: T) => string, order: readonly string[] | undefined): T[] {
+  if (!order || order.length === 0) return [...items];
+  const pos = new Map(order.map((k, i) => [k, i]));
+  return items
+    .map((x, i) => ({ x, i, p: pos.get(keyOf(x)) ?? order.length + i }))
+    .sort((a, b) => a.p - b.p)
+    .map((e) => e.x);
 }
 export const SORT_LABEL: Record<SortMode, string> = {
   attention: '要対応順',
@@ -101,6 +118,8 @@ interface Store {
   deploys: Record<string, DeployJob>;
   /** CC Hub から開いた PowerShell */
   shells: Record<string, ShellInfo>;
+  /** プロジェクトの中のセッションのグループ(デーモンに保存。どの端末でも同じ) */
+  sessionGroups: SessionGroupMap;
   usage: Usage | null;
   daemon: HubState['daemon'] | null;
   /** 初回の状態を受け取ったか */
@@ -152,6 +171,7 @@ interface Store {
   removeServer(id: string): void;
   upsertDeploy(d: DeployJob): void;
   upsertShell(s: ShellInfo): void;
+  setSessionGroups(groups: SessionGroupMap): void;
   removeShell(id: string): void;
   /** 設定画面を開く(デスクトップ: 中央 / モバイル: その他 → 設定) */
   openSettings(tab?: SettingsTab): void;
@@ -210,6 +230,7 @@ export const useHub = create<Store>((set, get) => ({
   servers: {},
   deploys: {},
   shells: {},
+  sessionGroups: {},
   usage: null,
   daemon: null,
   loaded: false,
@@ -256,6 +277,7 @@ export const useHub = create<Store>((set, get) => ({
         servers: s.servers ?? {},
         deploys: s.deploys ?? {},
         shells: s.shells ?? {},
+        sessionGroups: s.sessionGroups ?? {},
         usage: s.usage,
         daemon: s.daemon,
         loaded: true,
@@ -328,6 +350,7 @@ export const useHub = create<Store>((set, get) => ({
     }),
   upsertDeploy: (d) => set((st) => ({ deploys: { ...st.deploys, [d.id]: d } })),
   upsertShell: (sh) => set((st) => ({ shells: { ...st.shells, [sh.id]: sh } })),
+  setSessionGroups: (groups) => set({ sessionGroups: groups }),
   removeShell: (id) =>
     set((st) => {
       if (!st.shells[id]) return {};
@@ -481,6 +504,7 @@ function readSortOpts(): SortOptions {
       sort: o.sort && o.sort in SORT_LABEL ? o.sort : def.sort,
       group: typeof o.group === 'boolean' ? o.group : def.group,
       ...(Array.isArray(o.order) ? { order: o.order.filter((x): x is string => typeof x === 'string') } : {}),
+      ...(Array.isArray(o.projects) ? { projects: o.projects.filter((x): x is string => typeof x === 'string') } : {}),
     };
   } catch {
     return def;
@@ -513,6 +537,25 @@ export interface SessionGroup {
   /** 補足(リポジトリなら owner/name、cwd ならフルパス) */
   sub: string;
   sessions: SessionInfo[];
+  /**
+   * プロジェクトの中のグループに分けたもの(表示の順。name = null はどのグループにも入っていないセッションで、いつも先頭)。
+   * sessions はこの順に並べ直してある。グループが 1 つも無いプロジェクトでは undefined
+   */
+  subs?: SessionSubGroup[];
+}
+
+export interface SessionSubGroup {
+  name: string | null;
+  sessions: SessionInfo[];
+}
+
+/** プロジェクトの中のグループに分ける(空のグループも出す。ドラッグで入れられるように) */
+export function splitSubGroups(sessions: SessionInfo[], pg: SessionGroupMap[string] | undefined): SessionSubGroup[] | undefined {
+  if (!pg || pg.groups.length === 0) return undefined;
+  const subs: SessionSubGroup[] = [{ name: null, sessions: [] }, ...pg.groups.map((name) => ({ name, sessions: [] as SessionInfo[] }))];
+  const at = new Map(subs.map((x, i) => [x.name, i]));
+  for (const s of sessions) subs[at.get(pg.members[s.id] ?? null) ?? 0].sessions.push(s);
+  return subs;
 }
 
 /** 要対応順の優先度(小さいほど上): 承認待ち → 入力待ち → エラー → 実行中 → アイドル → 起動中 → 停止 */
@@ -556,6 +599,7 @@ export function groupSessions(
   list: SessionInfo[],
   repos: Record<string, RepoInfo>,
   opts: SortOptions = { sort: 'created', group: true },
+  groupMap: SessionGroupMap = {},
 ): SessionGroup[] {
   const cmp = sessionComparator(opts.sort, opts.order);
   if (!opts.group) {
@@ -588,7 +632,13 @@ export function groupSessions(
   } else {
     groups.sort(byName);
   }
-  return groups;
+  // プロジェクトの中のグループに分け、セッションをその表示の順に並べ直す
+  for (const g of groups) {
+    g.subs = splitSubGroups(g.sessions, groupMap[projectOrderKey(g.repoId, g.cwd)]);
+    if (g.subs) g.sessions = g.subs.flatMap((x) => x.sessions);
+  }
+  // プロジェクトを手で並べ替えていれば、その順にする
+  return applyProjectOrder(groups, (g) => projectOrderKey(g.repoId, g.cwd), opts.projects);
 }
 
 /**
@@ -609,7 +659,8 @@ export function orderedSessions(
   repos: Record<string, RepoInfo> = {},
   worktrees: Record<string, WorktreeInfo> = {},
   opts: SortOptions = { sort: 'attention', group: true },
+  groupMap: SessionGroupMap = {},
 ): SessionInfo[] {
   const live = Object.values(sessions).filter((s) => !isFinished(s, worktrees));
-  return groupSessions(live, repos, opts).flatMap((g) => g.sessions);
+  return groupSessions(live, repos, opts, groupMap).flatMap((g) => g.sessions);
 }

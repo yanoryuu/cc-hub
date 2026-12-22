@@ -1,5 +1,5 @@
 // REST ヘルパー。401 を受けたら PIN 画面を出し、ログイン成功後に同じリクエストを再試行する。
-import type { AppLauncher, BranchInfo, CreateRepoRequest, HubState, NewRepoInspect, RebaseResult, SessionInfo, McpServerInfo, MergeMethod, PrDetail, PrReviewEvent, RegisterRepoRequest, RescanResult, ReleaseMode, RepoInfo, SessionDraft, SessionMode, ShellInfo, SkillInfo, WorktreeLocker } from '@cc-hub/shared';
+import type { AppLauncher, BranchInfo, CreateRepoRequest, HubState, NewRepoInspect, RebaseResult, SessionInfo, McpServerInfo, MergeMethod, PrDetail, PrReviewEvent, RegisterRepoRequest, RescanResult, ReleaseMode, RepoInfo, SessionDraft, SessionGroupMap, SessionGroupOp, SessionMode, ShellInfo, SkillInfo, WorktreeLocker } from '@cc-hub/shared';
 
 export class AuthError extends Error {
   constructor() {
@@ -113,6 +113,11 @@ export const shellApi = {
   resize: (id: string, cols: number, rows: number) => api(`/api/shells/${encodeURIComponent(id)}/resize`, { cols, rows }),
   rename: (id: string, name: string) => api(`/api/shells/${encodeURIComponent(id)}/rename`, { name }),
   close: (id: string) => api(`/api/shells/${encodeURIComponent(id)}/close`, {}),
+};
+
+/** プロジェクトの中のセッションのグループ(結果は WebSocket の groups でも届く) */
+export const groupApi = {
+  op: async (op: SessionGroupOp): Promise<SessionGroupMap> => (await api<{ ok: true; groups: SessionGroupMap }>('/api/session-groups', op)).groups,
 };
 
 export const sessionApi = {
