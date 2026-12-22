@@ -3,6 +3,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, errText } from '../api';
 import { fmtDate } from '../util';
 import { ConfirmModal, Spinner } from './RepoCommon';
+import { copyText } from '../clipboard';
+
 
 type Scope = 'sessions:start' | 'state:read';
 
@@ -37,7 +39,8 @@ function CopyField({ label, value }: { label: string; value: string }) {
       <button
         className="btn sm"
         onClick={() => {
-          void navigator.clipboard?.writeText(value).then(() => {
+          void copyText(value).then((ok) => {
+            if (!ok) return;
             setDone(true);
             setTimeout(() => setDone(false), 1500);
           });
